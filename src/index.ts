@@ -134,15 +134,26 @@ async function main(): Promise<void> {
       return;
     }
 
+    if (parsed.warnings.length) {
+      console.warn(
+        `[bot] signal warnings msg=${ctx.msg.message_id}: ${parsed.warnings.join(" | ")}`,
+      );
+    }
     console.log(
       `[bot] signal saved ${parsed.side} ${parsed.symbol} @ ${parsed.entry} ` +
+        `TPs=${JSON.stringify(parsed.takeProfits)} SL=${parsed.stopLoss} ` +
         `msg=${ctx.msg.message_id} day=${signalDay}`,
     );
 
+    const warnLine =
+      parsed.warnings.length > 0
+        ? `\n⚠️ ${parsed.warnings.join("\n⚠️ ")}`
+        : "";
     try {
       await ctx.reply(
         `📥 Signal saved: ${parsed.side} ${parsed.symbol} @ ${parsed.entry} ` +
-          `(TP×${parsed.takeProfits.length}, SL ${parsed.stopLoss})`,
+          `(TP×${parsed.takeProfits.length}, SL ${parsed.stopLoss})` +
+          warnLine,
         { reply_parameters: { message_id: ctx.msg.message_id } },
       );
     } catch (err) {

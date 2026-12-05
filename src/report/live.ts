@@ -97,6 +97,10 @@ export async function buildLiveStats(opts: {
       continue;
     }
 
+    const parsed = storedToParsed(row);
+    const warnSuffix =
+      parsed.warnings.length > 0 ? ` ⚠ ${parsed.warnings.join("; ")}` : "";
+
     const quote = ohlcBySymbol.get(row.symbol);
     if (!quote) {
       openCount += 1;
@@ -105,7 +109,7 @@ export async function buildLiveStats(opts: {
         side: row.side,
         symbol: row.symbol,
         totalPips: 0,
-        summary: `${row.side} ${row.symbol} @ ${row.entry}: open (no OHLC yet)`,
+        summary: `${row.side} ${row.symbol} @ ${row.entry}: open (no OHLC yet)${warnSuffix}`,
         stillOpen: true,
         settled: false,
         provisional: false,
@@ -113,7 +117,7 @@ export async function buildLiveStats(opts: {
       continue;
     }
 
-    const result = settleSignal(storedToParsed(row), quote.ohlc);
+    const result = settleSignal(parsed, quote.ohlc);
     if (result.stillOpen) {
       openCount += 1;
       lines.push({
@@ -121,7 +125,7 @@ export async function buildLiveStats(opts: {
         side: row.side,
         symbol: row.symbol,
         totalPips: result.totalPips,
-        summary: `${result.summary} [open]`,
+        summary: `${result.summary} [open]${warnSuffix}`,
         stillOpen: true,
         settled: false,
         provisional: true,
@@ -136,7 +140,7 @@ export async function buildLiveStats(opts: {
         side: row.side,
         symbol: row.symbol,
         totalPips: result.totalPips,
-        summary: `${result.summary} [provisional]`,
+        summary: `${result.summary} [provisional]${warnSuffix}`,
         stillOpen: false,
         settled: false,
         provisional: true,

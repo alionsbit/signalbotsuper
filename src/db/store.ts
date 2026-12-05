@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
-import type { ParsedSignal } from "../parse/signal.js";
+import { inferSideFromLevels, type ParsedSignal } from "../parse/signal.js";
 import type { DailyOhlc, SettlementResult } from "../settle/settle.js";
 import type { PriceProviderName } from "../prices/provider.js";
 
@@ -358,13 +358,29 @@ export class Store {
 }
 
 export function storedToParsed(row: StoredSignal): ParsedSignal {
+  const takeProfits = JSON.parse(row.takeProfitsJson) as number[];
+  const storedSide = row.side as ParsedSignal["side"];
+  const inferred =
+    inferSideFromLevels({
+      entry: row.entry,
+      takeProfits,
+      stopLoss: row.stopLoss,
+    }) ?? storedSide;
+  const warnings: string[] = [];
+  if (inferred !== storedSide) {
+    warnings.push(
+      `Stored side ${storedSide} differs from levels-inferred ${inferred}; using inferred for settle`,
+    );
+  }
   return {
-    side: row.side as ParsedSignal["side"],
+    side: inferred,
     symbols: [row.symbol],
     symbol: row.symbol,
     entry: row.entry,
-    takeProfits: JSON.parse(row.takeProfitsJson) as number[],
+    takeProfits,
     stopLoss: row.stopLoss,
     rawText: row.rawText,
+    soft: /#SOFT\b/i.test(row.rawText),
+    warnings,
   };
 }

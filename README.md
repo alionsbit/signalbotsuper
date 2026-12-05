@@ -6,6 +6,19 @@ Parses LONG/SHORT signals from a VIP Telegram channel, settles them at **22:00 E
 
 ## Signal format
 
+Requires `#SOFT` plus entry zone and stop (RU or Latin). Example (RU Bitcoin soft):
+
+```
+ШОРТ
+BITCOIN | BTC | BTCUSD
+Зона входа: 43094
+Цели: TP1 43943 TP2 44792 TP3 45641
+Стоп: 42189
+#SOFT
+```
+
+Latin / gold-style still works when tagged `#SOFT`:
+
 ```
 SHORT
 GOLD | ZLATO | XAUUSD
@@ -15,14 +28,19 @@ Ciljevi:
 → TP2: 3642.55
 → TP3: 3638.9
 SL: 3655.32
+#SOFT
 ```
 
-- Side: `LONG` or `SHORT`
-- Symbols: aliases on one line (`GOLD` / `ZLATO` / `XAUUSD` → one quote ticker)
+- Side **line** (`LONG`/`SHORT`/`ЛОНГ`/`ШОРТ`) is structural only — **side is inferred from levels** (TPs/SL vs entry), not from the label
+- Levels are saved **as written** (no mirroring)
+- Entry: `Зона входа:` / `Zona ulaza:`
+- Stop: `Стоп:` / `SL:`
+- Symbols: aliases on one line (`BITCOIN`/`BTC`/`BTCUSD`, `GOLD`/`ZLATO`/`XAUUSD`, …)
 - 3 TPs → **33%** each; 4 TPs → **25%** each
 - After a hit TP, remaining size → **BE** if the next TP is not hit
 - No TP → full **SL**
 - Weighted pips on closed legs
+- If the channel label disagrees with inferred side, a warning is logged / shown in `/stats`
 
 ## Stack
 
