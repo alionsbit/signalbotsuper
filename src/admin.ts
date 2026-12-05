@@ -40,8 +40,8 @@ export function isAdminUser(
 
 export const ADMIN_HELP_TEXT =
   "Admin commands (only your Telegram user id):\n" +
-  "/start — bot status + rich day report preview (deposit %)\n" +
-  "/stats or /statistika — same rich preview as the daily DM report\n" +
+  "/start — bot status + VIP SIGNALS day report preview\n" +
+  "/stats or /statistika — same VIP SIGNALS layout as the 22:00 DM\n" +
   "/settle_today — settle today and DM the report now\n" +
   "/help — this list\n" +
   "/ping — liveness check\n" +

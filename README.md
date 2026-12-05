@@ -1,8 +1,8 @@
 # signalbotsuper — Telegram VIP stats bot
 
-Parses LONG/SHORT signals from a VIP Telegram channel, settles them at **22:00 Europe/Podgorica** against free daily OHLC, and DMs a rich pip + deposit report (+/− per signal, day/month/all-time % vs starting balance).
+Parses soft VIP signals, settles them at **22:00 Europe/Podgorica** against free daily OHLC, and DMs the **VIP SIGNALS** day report (Russian labels: day result, signals, account %/$, week bars, streak/WR/RR). Admin `/stats` uses the same layout.
 
-**Never posts stats/alerts to the VIP channel.** Daily report, `/stats` preview, crypto TP/BE alerts, and signal-saved acks go only to `REPORT_CHAT_ID` / `REPORT_USER_ID` (DM). Gold/forex keep the daily settle path; crypto can also get live DM alerts. Test period uses **Bitcoin**; from Monday focus **gold** — both mapped (no hard switch).
+**Never posts stats/alerts to the VIP channel.** Daily report, `/stats` preview, crypto TP/BE alerts, and signal-saved acks go only to `REPORT_CHAT_ID` / `REPORT_USER_ID` (DM `6722858130`). Account «Баланс» = `STARTING_BALANCE_USD` + all-time $ PnL (recomputed from closed pips when needed). Gold/forex keep the daily settle path; crypto can also get live DM alerts. Test period uses **Bitcoin**; from Monday focus **gold** — both mapped (no hard switch).
 
 ## Signal format
 
@@ -181,7 +181,9 @@ src/
   index.ts           # bot entry + admin commands
   admin.ts           # ADMIN_USER_ID gating
   alerts/live.ts     # crypto TP/BE DM alerts
-  report/pnl.ts      # pips → USD + deposit footer
+  report/format.ts   # VIP SIGNALS Telegram layout
+  report/pnl.ts      # pips → USD
+  report/stats.ts    # week / streak / WR / equity helpers
   parse/signal.ts    # signal parser + TP weights
   settle/settle.ts   # OHLC settlement + weighted pips
   prices/            # Yahoo / Stooq / Twelve Data + symbol map

@@ -99,9 +99,14 @@ describe("buildLiveStats", () => {
     expect(report.lines).toHaveLength(2);
     expect(report.lines.find((l) => l.signalId === settledRow.id)?.settled).toBe(true);
     expect(report.lines.find((l) => l.signalId === openRow.id)?.settled).toBe(false);
-    expect(report.text).toContain("VIP dnevni izvještaj");
-    expect(report.text).toContain("баланс");
-    expect(report.text).toMatch(/Open: 1/);
-    expect(report.text).toMatch(/Settled: 1/);
+    expect(report.text).toContain("⭐ VIP SIGNALS — Дневной отчёт");
+    expect(report.text).toContain("━━━━━━━━━━━━━━━━━━━━");
+    expect(report.text).toContain("💰 СЧЁТ:");
+    expect(report.text).toContain("Баланс:");
+    expect(report.text).toMatch(/Win · ❌ .* Loss · ⏳ .* Open/);
+    expect(report.text).toContain("ЭТА НЕДЕЛЯ");
+    expect(report.settledCount).toBe(1);
+    expect(report.openCount).toBe(1);
+    expect(report.provisionalCount).toBeGreaterThanOrEqual(1);
   });
 });

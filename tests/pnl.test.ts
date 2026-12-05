@@ -4,6 +4,7 @@ import {
   formatPctOfDeposit,
   usdFromPips,
 } from "../src/report/pnl.js";
+import { effectiveUsdPnl } from "../src/report/stats.js";
 
 describe("usdFromPips", () => {
   it("maps full SL distance to 1R risk dollars", () => {
@@ -34,18 +35,49 @@ describe("usdFromPips", () => {
   });
 });
 
+describe("effectiveUsdPnl", () => {
+  it("recomputes when closed pips exist but usd_pnl is 0", () => {
+    const usd = effectiveUsdPnl({
+      totalPips: 849,
+      usdPnl: 0,
+      stillOpen: 0,
+      entry: 43094,
+      stopLoss: 42189,
+      symbol: "BTCUSD",
+      startingBalanceUsd: 1000,
+      riskPercentPerSignal: 1,
+    });
+    expect(usd).toBeCloseTo((849 / 905) * 10, 5);
+  });
+
+  it("keeps stored usd when already set", () => {
+    expect(
+      effectiveUsdPnl({
+        totalPips: 849,
+        usdPnl: 12.5,
+        stillOpen: false,
+        entry: 43094,
+        stopLoss: 42189,
+        symbol: "BTCUSD",
+        startingBalanceUsd: 1000,
+        riskPercentPerSignal: 1,
+      }),
+    ).toBe(12.5);
+  });
+});
+
 describe("formatDepositFooter", () => {
-  it("matches the VIP DM style", () => {
+  it("matches VIP account block labels", () => {
     const text = formatDepositFooter({
       dayUsd: 250,
       monthUsd: 3440,
       allTimeUsd: 244,
       startingBalanceUsd: 1000,
     });
-    expect(text).toContain("1000$ баланс");
-    expect(text).toContain("за день +25% к депо");
-    expect(text).toContain("за месяц +344%");
-    expect(text).toContain("за все время +24% к депо (+244$)");
+    expect(text).toContain("Баланс:      $1,244");
+    expect(text).toContain("За день:     +25.00% (+$250)");
+    expect(text).toContain("За месяц:    +344.00%");
+    expect(text).toContain("За всё время: +24.40% (+$244)");
   });
 });
 
