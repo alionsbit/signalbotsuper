@@ -1,0 +1,9 @@
+LONG
+XAUUSD
+Zona ulaza: 3600.00
+Ciljevi:
+→ TP1: 3605.0
+→ TP2: 3610.0
+→ TP3: 3615.0
+→ TP4: 3620.0
+SL: 3590.00

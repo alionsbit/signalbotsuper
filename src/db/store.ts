@@ -1,0 +1,278 @@
+import fs from "node:fs";
+import path from "node:path";
+import Database from "better-sqlite3";
+import type { ParsedSignal } from "../parse/signal.js";
+import type { DailyOhlc, SettlementResult } from "../settle/settle.js";
+import type { PriceProviderName } from "../prices/provider.js";
+
+export type StoredSignal = {
+  id: number;
+  chatId: string;
+  messageId: number;
+  side: string;
+  symbol: string;
+  entry: number;
+  takeProfitsJson: string;
+  stopLoss: number;
+  rawText: string;
+  receivedAt: string;
+  signalDay: string;
+};
+
+export type StoredSettlement = {
+  id: number;
+  signalId: number;
+  settleDay: string;
+  totalPips: number;
+  fullStop: number;
+  anyTpHit: number;
+  stillOpen: number;
+  summary: string;
+  legsJson: string;
+  provider: string | null;
+  createdAt: string;
+};
+
+export class Store {
+  readonly db: Database.Database;
+
+  constructor(sqlitePath: string) {
+    fs.mkdirSync(path.dirname(path.resolve(sqlitePath)), { recursive: true });
+    this.db = new Database(sqlitePath);
+    this.db.pragma("journal_mode = WAL");
+    this.migrate();
+  }
+
+  private migrate(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS signals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        chat_id TEXT NOT NULL,
+        message_id INTEGER NOT NULL,
+        side TEXT NOT NULL,
+        symbol TEXT NOT NULL,
+        entry REAL NOT NULL,
+        take_profits_json TEXT NOT NULL,
+        stop_loss REAL NOT NULL,
+        raw_text TEXT NOT NULL,
+        received_at TEXT NOT NULL,
+        signal_day TEXT NOT NULL,
+        UNIQUE(chat_id, message_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS ohlc_cache (
+        symbol TEXT NOT NULL,
+        day TEXT NOT NULL,
+        open REAL NOT NULL,
+        high REAL NOT NULL,
+        low REAL NOT NULL,
+        close REAL NOT NULL,
+        provider TEXT NOT NULL,
+        fetched_at TEXT NOT NULL,
+        PRIMARY KEY (symbol, day)
+      );
+
+      CREATE TABLE IF NOT EXISTS settlements (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        signal_id INTEGER NOT NULL UNIQUE,
+        settle_day TEXT NOT NULL,
+        total_pips REAL NOT NULL,
+        full_stop INTEGER NOT NULL,
+        any_tp_hit INTEGER NOT NULL,
+        still_open INTEGER NOT NULL,
+        summary TEXT NOT NULL,
+        legs_json TEXT NOT NULL,
+        provider TEXT,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (signal_id) REFERENCES signals(id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_signals_day ON signals(signal_day);
+      CREATE INDEX IF NOT EXISTS idx_settlements_day ON settlements(settle_day);
+    `);
+  }
+
+  insertSignal(input: {
+    chatId: string;
+    messageId: number;
+    parsed: ParsedSignal;
+    receivedAt: string;
+    signalDay: string;
+  }): StoredSignal | null {
+    const stmt = this.db.prepare(`
+      INSERT OR IGNORE INTO signals (
+        chat_id, message_id, side, symbol, entry, take_profits_json,
+        stop_loss, raw_text, received_at, signal_day
+      ) VALUES (
+        @chatId, @messageId, @side, @symbol, @entry, @takeProfitsJson,
+        @stopLoss, @rawText, @receivedAt, @signalDay
+      )
+    `);
+
+    const info = stmt.run({
+      chatId: input.chatId,
+      messageId: input.messageId,
+      side: input.parsed.side,
+      symbol: input.parsed.symbol,
+      entry: input.parsed.entry,
+      takeProfitsJson: JSON.stringify(input.parsed.takeProfits),
+      stopLoss: input.parsed.stopLoss,
+      rawText: input.parsed.rawText,
+      receivedAt: input.receivedAt,
+      signalDay: input.signalDay,
+    });
+
+    if (info.changes === 0) return null;
+
+    return this.getSignalById(Number(info.lastInsertRowid))!;
+  }
+
+  getSignalById(id: number): StoredSignal | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT id, chat_id as chatId, message_id as messageId, side, symbol, entry,
+                take_profits_json as takeProfitsJson, stop_loss as stopLoss, raw_text as rawText,
+                received_at as receivedAt, signal_day as signalDay
+         FROM signals WHERE id = ?`,
+      )
+      .get(id) as StoredSignal | undefined;
+    return row;
+  }
+
+  listSignalsForDay(signalDay: string): StoredSignal[] {
+    return this.db
+      .prepare(
+        `SELECT id, chat_id as chatId, message_id as messageId, side, symbol, entry,
+                take_profits_json as takeProfitsJson, stop_loss as stopLoss, raw_text as rawText,
+                received_at as receivedAt, signal_day as signalDay
+         FROM signals WHERE signal_day = ? ORDER BY id ASC`,
+      )
+      .all(signalDay) as StoredSignal[];
+  }
+
+  listUnsettleSignalsForDay(signalDay: string): StoredSignal[] {
+    return this.db
+      .prepare(
+        `SELECT s.id, s.chat_id as chatId, s.message_id as messageId, s.side, s.symbol, s.entry,
+                s.take_profits_json as takeProfitsJson, s.stop_loss as stopLoss, s.raw_text as rawText,
+                s.received_at as receivedAt, s.signal_day as signalDay
+         FROM signals s
+         LEFT JOIN settlements st ON st.signal_id = s.id
+         WHERE s.signal_day = ? AND st.id IS NULL
+         ORDER BY s.id ASC`,
+      )
+      .all(signalDay) as StoredSignal[];
+  }
+
+  getCachedOhlc(symbol: string, day: string): (DailyOhlc & { provider: string }) | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT day as date, open, high, low, close, provider
+         FROM ohlc_cache WHERE symbol = ? AND day = ?`,
+      )
+      .get(symbol, day) as (DailyOhlc & { provider: string }) | undefined;
+    return row;
+  }
+
+  putCachedOhlc(
+    symbol: string,
+    ohlc: DailyOhlc,
+    provider: PriceProviderName,
+    fetchedAt: string,
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO ohlc_cache (symbol, day, open, high, low, close, provider, fetched_at)
+         VALUES (@symbol, @day, @open, @high, @low, @close, @provider, @fetchedAt)
+         ON CONFLICT(symbol, day) DO UPDATE SET
+           open = excluded.open,
+           high = excluded.high,
+           low = excluded.low,
+           close = excluded.close,
+           provider = excluded.provider,
+           fetched_at = excluded.fetched_at`,
+      )
+      .run({
+        symbol,
+        day: ohlc.date,
+        open: ohlc.open,
+        high: ohlc.high,
+        low: ohlc.low,
+        close: ohlc.close,
+        provider,
+        fetchedAt,
+      });
+  }
+
+  saveSettlement(input: {
+    signalId: number;
+    settleDay: string;
+    result: SettlementResult;
+    provider: string | null;
+    createdAt: string;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO settlements (
+           signal_id, settle_day, total_pips, full_stop, any_tp_hit, still_open,
+           summary, legs_json, provider, created_at
+         ) VALUES (
+           @signalId, @settleDay, @totalPips, @fullStop, @anyTpHit, @stillOpen,
+           @summary, @legsJson, @provider, @createdAt
+         )
+         ON CONFLICT(signal_id) DO UPDATE SET
+           settle_day = excluded.settle_day,
+           total_pips = excluded.total_pips,
+           full_stop = excluded.full_stop,
+           any_tp_hit = excluded.any_tp_hit,
+           still_open = excluded.still_open,
+           summary = excluded.summary,
+           legs_json = excluded.legs_json,
+           provider = excluded.provider,
+           created_at = excluded.created_at`,
+      )
+      .run({
+        signalId: input.signalId,
+        settleDay: input.settleDay,
+        totalPips: input.result.totalPips,
+        fullStop: input.result.fullStop ? 1 : 0,
+        anyTpHit: input.result.anyTpHit ? 1 : 0,
+        stillOpen: input.result.stillOpen ? 1 : 0,
+        summary: input.result.summary,
+        legsJson: JSON.stringify(input.result.legs),
+        provider: input.provider,
+        createdAt: input.createdAt,
+      });
+  }
+
+  listSettlementsForDay(settleDay: string): Array<StoredSettlement & { side: string; symbol: string; entry: number }> {
+    return this.db
+      .prepare(
+        `SELECT st.id, st.signal_id as signalId, st.settle_day as settleDay, st.total_pips as totalPips,
+                st.full_stop as fullStop, st.any_tp_hit as anyTpHit, st.still_open as stillOpen,
+                st.summary, st.legs_json as legsJson, st.provider, st.created_at as createdAt,
+                s.side, s.symbol, s.entry
+         FROM settlements st
+         JOIN signals s ON s.id = st.signal_id
+         WHERE st.settle_day = ?
+         ORDER BY st.id ASC`,
+      )
+      .all(settleDay) as Array<StoredSettlement & { side: string; symbol: string; entry: number }>;
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}
+
+export function storedToParsed(row: StoredSignal): ParsedSignal {
+  return {
+    side: row.side as ParsedSignal["side"],
+    symbols: [row.symbol],
+    symbol: row.symbol,
+    entry: row.entry,
+    takeProfits: JSON.parse(row.takeProfitsJson) as number[],
+    stopLoss: row.stopLoss,
+    rawText: row.rawText,
+  };
+}

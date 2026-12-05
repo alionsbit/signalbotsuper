@@ -1,0 +1,8 @@
+SHORT
+GOLD | ZLATO | XAUUSD
+Zona ulaza: 3649.85
+Ciljevi:
+→ TP1: 3646.2
+→ TP2: 3642.55
+→ TP3: 3638.9
+SL: 3655.32
