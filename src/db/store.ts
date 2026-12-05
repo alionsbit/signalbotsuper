@@ -105,6 +105,22 @@ export class Store {
         fetched_at TEXT NOT NULL
       );
 
+      -- MT5 bridge fills mirrored into SQLite for /stats visibility.
+      CREATE TABLE IF NOT EXISTS mt5_trades (
+        signal_id INTEGER PRIMARY KEY,
+        status TEXT NOT NULL,
+        symbol TEXT NOT NULL,
+        lots REAL NOT NULL,
+        remaining_lots REAL NOT NULL,
+        hit_tps_json TEXT NOT NULL,
+        be_applied INTEGER NOT NULL DEFAULT 0,
+        order_ticket INTEGER,
+        position_ticket INTEGER,
+        fills_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (signal_id) REFERENCES signals(id)
+      );
+
       CREATE INDEX IF NOT EXISTS idx_signals_day ON signals(signal_day);
       CREATE INDEX IF NOT EXISTS idx_settlements_day ON settlements(settle_day);
     `);
@@ -352,6 +368,126 @@ export class Store {
       .run(input);
   }
 
+  upsertMt5Trade(input: {
+    signalId: number;
+    status: string;
+    symbol: string;
+    lots: number;
+    remainingLots: number;
+    hitTpsJson: string;
+    beApplied: boolean;
+    orderTicket: number | null;
+    positionTicket: number | null;
+    fillsJson: string;
+    updatedAt: string;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO mt5_trades (
+           signal_id, status, symbol, lots, remaining_lots, hit_tps_json,
+           be_applied, order_ticket, position_ticket, fills_json, updated_at
+         ) VALUES (
+           @signalId, @status, @symbol, @lots, @remainingLots, @hitTpsJson,
+           @beApplied, @orderTicket, @positionTicket, @fillsJson, @updatedAt
+         )
+         ON CONFLICT(signal_id) DO UPDATE SET
+           status = excluded.status,
+           symbol = excluded.symbol,
+           lots = excluded.lots,
+           remaining_lots = excluded.remaining_lots,
+           hit_tps_json = excluded.hit_tps_json,
+           be_applied = excluded.be_applied,
+           order_ticket = excluded.order_ticket,
+           position_ticket = excluded.position_ticket,
+           fills_json = excluded.fills_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run({
+        signalId: input.signalId,
+        status: input.status,
+        symbol: input.symbol,
+        lots: input.lots,
+        remainingLots: input.remainingLots,
+        hitTpsJson: input.hitTpsJson,
+        beApplied: input.beApplied ? 1 : 0,
+        orderTicket: input.orderTicket,
+        positionTicket: input.positionTicket,
+        fillsJson: input.fillsJson,
+        updatedAt: input.updatedAt,
+      });
+  }
+
+  getMt5Trade(signalId: number):
+    | {
+        signalId: number;
+        status: string;
+        symbol: string;
+        lots: number;
+        remainingLots: number;
+        hitTpsJson: string;
+        beApplied: number;
+        orderTicket: number | null;
+        positionTicket: number | null;
+        fillsJson: string;
+        updatedAt: string;
+      }
+    | undefined {
+    return this.db
+      .prepare(
+        `SELECT signal_id as signalId, status, symbol, lots,
+                remaining_lots as remainingLots, hit_tps_json as hitTpsJson,
+                be_applied as beApplied, order_ticket as orderTicket,
+                position_ticket as positionTicket, fills_json as fillsJson,
+                updated_at as updatedAt
+         FROM mt5_trades WHERE signal_id = ?`,
+      )
+      .get(signalId) as
+      | {
+          signalId: number;
+          status: string;
+          symbol: string;
+          lots: number;
+          remainingLots: number;
+          hitTpsJson: string;
+          beApplied: number;
+          orderTicket: number | null;
+          positionTicket: number | null;
+          fillsJson: string;
+          updatedAt: string;
+        }
+      | undefined;
+  }
+
+  listMt5TradesForDay(signalDay: string): Array<{
+    signalId: number;
+    status: string;
+    symbol: string;
+    lots: number;
+    remainingLots: number;
+    hitTpsJson: string;
+    beApplied: number;
+  }> {
+    return this.db
+      .prepare(
+        `SELECT m.signal_id as signalId, m.status, m.symbol, m.lots,
+                m.remaining_lots as remainingLots, m.hit_tps_json as hitTpsJson,
+                m.be_applied as beApplied
+         FROM mt5_trades m
+         JOIN signals s ON s.id = m.signal_id
+         WHERE s.signal_day = ?
+         ORDER BY m.signal_id ASC`,
+      )
+      .all(signalDay) as Array<{
+      signalId: number;
+      status: string;
+      symbol: string;
+      lots: number;
+      remainingLots: number;
+      hitTpsJson: string;
+      beApplied: number;
+    }>;
+  }
+
   close(): void {
     this.db.close();
   }
@@ -366,5 +502,6 @@ export function storedToParsed(row: StoredSignal): ParsedSignal {
     takeProfits: JSON.parse(row.takeProfitsJson) as number[],
     stopLoss: row.stopLoss,
     rawText: row.rawText,
+    sideInferred: true,
   };
 }

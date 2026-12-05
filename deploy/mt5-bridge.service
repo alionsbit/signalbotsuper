@@ -1,0 +1,20 @@
+[Unit]
+Description=VIP stats MT5 demo bridge (localhost)
+After=network.target
+# Never stop or conflict with chatterfy.
+
+[Service]
+Type=simple
+User=adsprimeinc
+Group=adsprimeinc
+WorkingDirectory=/home/adsprimeinc/vip-stats-bot
+EnvironmentFile=-/home/adsprimeinc/vip-stats-bot/mt5-bridge.env
+ExecStart=/usr/bin/python3 /home/adsprimeinc/vip-stats-bot/bridge/mt5_bridge.py
+Restart=on-failure
+RestartSec=5
+# Keep memory bounded on the 2GB VPS — do not starve chatterfy.
+MemoryMax=512M
+MemoryHigh=400M
+
+[Install]
+WantedBy=multi-user.target

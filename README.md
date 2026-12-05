@@ -138,23 +138,39 @@ Cron `0 22 * * *` in timezone `Europe/Podgorica` (UTC+1 winter / UTC+2 summer). 
 
 So free quota comfortably covers a typical day with large margin.
 
+## MT5 demo copy bridge (optional)
+
+When `MT5_BRIDGE_ENABLED=true`, copyable VIP posts are forwarded to a localhost Python bridge (`bridge/mt5_bridge.py`, unit `mt5-bridge.service`).
+
+Copy filter: message must include **Зона входа**, **Стоп:**, and **#SOFT** (optional digits). Side text (LONG/SHORT/ШОРТ) is **ignored** — buy/sell is inferred from entry vs TP/SL numbers. The bridge places **N limit orders** at entry (N = TP count), equal size totaling ~**10%** of balance; each limit has its own TP; all share SL. After the first TP fills, remaining limits/positions move SL to **BE** (entry).
+
+Credentials stay in `mt5-bridge.env` on the host only (never commit).
+
+## Channel posts
+
+VIP chat is a channel — the bot listens to `channel_post:text` (and `message:text`) so signals are saved.
+
 ## Project layout
 
 ```
 src/
-  index.ts           # bot entry + admin commands
+  index.ts           # bot entry + admin commands + channel_post + MT5 hook
   admin.ts           # ADMIN_USER_ID gating
   alerts/live.ts     # crypto TP/BE channel alerts
-  parse/signal.ts    # signal parser + TP weights
+  parse/signal.ts    # signal parser + geometry side + #SOFT filter
+  mt5/               # sizing, limit legs, HTTP client, DB sync
   settle/settle.ts   # OHLC settlement + weighted pips
   prices/            # Yahoo / Stooq / Twelve Data + symbol map
-  db/store.ts        # SQLite
+  db/store.ts        # SQLite (+ mt5_trades)
   report/daily.ts    # settle + format + post
   report/live.ts     # live /stats snapshot (no settle write)
   schedule.ts        # 22:00 cron + live-alert poller
   cli/settle-once.ts # manual settle
-tests/               # fixture tests (parse + settle + provider + admin + live + alerts)
+bridge/mt5_bridge.py # localhost MT5/paper bridge
+deploy/              # systemd unit + env example
+tests/               # fixture tests
 ```
+
 
 ## Vercel note
 

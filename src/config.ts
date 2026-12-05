@@ -18,6 +18,13 @@ export type AppConfig = {
   liveAlertLookbackDays: number;
   /** Master switch for VIP-channel live TP/BE alerts (crypto only). */
   liveAlertsEnabled: boolean;
+  /** POST copyable VIP signals to local MT5 bridge. */
+  mt5BridgeEnabled: boolean;
+  mt5BridgeUrl: string;
+  mt5BridgeToken?: string;
+  mt5BridgeTimeoutMs: number;
+  /** Fraction of account balance used as total notional across N limit orders. */
+  mt5RiskFraction: number;
 };
 
 function required(name: string): string {
@@ -70,5 +77,26 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
       positiveInt(process.env.LIVE_ALERT_LOOKBACK_DAYS, 2),
     liveAlertsEnabled:
       overrides.liveAlertsEnabled ?? boolEnv(process.env.LIVE_ALERTS_ENABLED, true),
+    mt5BridgeEnabled:
+      overrides.mt5BridgeEnabled ?? boolEnv(process.env.MT5_BRIDGE_ENABLED, false),
+    mt5BridgeUrl:
+      overrides.mt5BridgeUrl ??
+      (process.env.MT5_BRIDGE_URL?.trim() || "http://127.0.0.1:8765"),
+    mt5BridgeToken:
+      overrides.mt5BridgeToken ?? (process.env.MT5_BRIDGE_TOKEN?.trim() || undefined),
+    mt5BridgeTimeoutMs:
+      overrides.mt5BridgeTimeoutMs ??
+      positiveInt(process.env.MT5_BRIDGE_TIMEOUT_MS, 15_000),
+    mt5RiskFraction:
+      overrides.mt5RiskFraction ??
+      (() => {
+        const raw = process.env.MT5_RISK_FRACTION?.trim();
+        if (!raw) return 0.1;
+        const n = Number(raw);
+        if (!Number.isFinite(n) || n <= 0 || n > 1) {
+          throw new Error(`Invalid MT5_RISK_FRACTION: ${raw}`);
+        }
+        return n;
+      })(),
   };
 }
