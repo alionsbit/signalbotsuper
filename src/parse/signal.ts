@@ -9,12 +9,24 @@ export type ParsedSignal = {
   takeProfits: number[];
   stopLoss: number;
   rawText: string;
+  /** Soft-signal tag present (#SOFT). */
+  soft: boolean;
+  /**
+   * Notes (e.g. channel label ШОРТ/LONG disagreed with inferred side).
+   * Levels are always stored as published — never mirrored.
+   */
+  warnings: string[];
 };
 
-const SIDE_RE = /^\s*(LONG|SHORT)\s*$/im;
-const ENTRY_RE = /Zona\s+ulaza\s*:\s*([0-9]+(?:[.,][0-9]+)?)/i;
-const SL_RE = /SL\s*:\s*([0-9]+(?:[.,][0-9]+)?)/i;
-const TP_RE = /(?:→\s*)?TP\s*(\d+)\s*:\s*([0-9]+(?:[.,][0-9]+)?)/gi;
+/** Side line is only a structural marker; side is inferred from levels. */
+const SIDE_LINE_RE = /^\s*(LONG|SHORT|ЛОНГ|ШОРТ)\s*$/imu;
+/** RU "Зона входа" + Latin "Zona ulaza". */
+const ENTRY_RE = /(?:Зона\s+входа|Zona\s+ulaza)\s*:\s*([0-9]+(?:[.,][0-9]+)?)/i;
+/** RU "Стоп:" + Latin "SL:". */
+const SL_RE = /(?:Стоп|SL)\s*:\s*([0-9]+(?:[.,][0-9]+)?)/i;
+/** TP1: 1.23 | TP1 43943 | → TP1: 3646.2 */
+const TP_RE = /(?:→\s*)?TP\s*(\d+)\s*[:=]?\s*([0-9]+(?:[.,][0-9]+)?)/gi;
+const SOFT_RE = /#SOFT\b/i;
 
 /** Aliases that resolve to one quote ticker. */
 const SYMBOL_ALIASES: Record<string, string> = {
@@ -28,20 +40,43 @@ const SYMBOL_ALIASES: Record<string, string> = {
   EURUSD: "EURUSD",
   GBPUSD: "GBPUSD",
   USDJPY: "USDJPY",
+  // Weekend test: Bitcoin signals; from Monday focus gold (same mapper — no hard switch).
+  BTC: "BTCUSD",
+  BITCOIN: "BTCUSD",
+  BTCUSD: "BTCUSD",
+  BTCUSDT: "BTCUSD",
+  ETH: "ETHUSD",
+  ETHEREUM: "ETHUSD",
+  ETHUSD: "ETHUSD",
+  ETHUSDT: "ETHUSD",
 };
 
 function parseNumber(raw: string): number {
   return Number(raw.replace(",", "."));
 }
 
+function labelToSide(raw: string): Side | null {
+  const key = raw.trim().toUpperCase();
+  if (key === "LONG" || key === "ЛОНГ") return "LONG";
+  if (key === "SHORT" || key === "ШОРТ") return "SHORT";
+  return null;
+}
+
 function extractSymbols(text: string): string[] {
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const sideIdx = lines.findIndex((l) => /^(LONG|SHORT)$/i.test(l));
+  const sideIdx = lines.findIndex((l) => /^(LONG|SHORT|ЛОНГ|ШОРТ)$/i.test(l));
   if (sideIdx < 0 || sideIdx + 1 >= lines.length) {
     return [];
   }
   const candidate = lines[sideIdx + 1];
-  if (/Zona\s+ulaza/i.test(candidate) || /Ciljevi/i.test(candidate) || /^SL\s*:/i.test(candidate)) {
+  if (
+    /Zona\s+ulaza/i.test(candidate) ||
+    /Зона\s+входа/i.test(candidate) ||
+    /Ciljevi/i.test(candidate) ||
+    /Цели/i.test(candidate) ||
+    /^(?:SL|Стоп)\s*:/i.test(candidate) ||
+    /#SOFT/i.test(candidate)
+  ) {
     return [];
   }
   return candidate
@@ -56,15 +91,51 @@ export function canonicalizeSymbol(raw: string): string {
 }
 
 /**
- * Parse a VIP-group signal message.
- * Expects LONG/SHORT, symbol line, Zona ulaza, TP1..TPn (3 or 4), SL.
+ * Infer LONG/SHORT from where TPs and SL sit relative to entry.
+ * Does not use the channel's SHORT/LONG/ШОРТ/ЛОНГ label.
+ *
+ * - Majority of TPs below entry (+ SL above when decisive) → SHORT
+ * - Majority of TPs above entry (+ SL below when decisive) → LONG
+ */
+export function inferSideFromLevels(opts: {
+  entry: number;
+  takeProfits: number[];
+  stopLoss: number;
+}): Side | null {
+  const { entry, takeProfits, stopLoss } = opts;
+  const tpsAbove = takeProfits.filter((tp) => tp > entry).length;
+  const tpsBelow = takeProfits.filter((tp) => tp < entry).length;
+  const slAbove = stopLoss > entry;
+  const slBelow = stopLoss < entry;
+
+  if (tpsBelow > tpsAbove) {
+    return "SHORT";
+  }
+  if (tpsAbove > tpsBelow) {
+    return "LONG";
+  }
+
+  // TPs tied / flat — fall back to SL side.
+  if (slAbove && !slBelow) return "SHORT";
+  if (slBelow && !slAbove) return "LONG";
+  return null;
+}
+
+/**
+ * Parse a VIP channel signal.
+ * Requires #SOFT plus entry zone (Зона входа / Zona ulaza) and stop (Стоп: / SL:).
+ * Side label line is structural only; side is inferred from TP/SL vs entry.
+ * Levels are saved exactly as written (no mirroring).
  */
 export function parseSignal(text: string): ParsedSignal | null {
   const trimmed = text.trim();
   if (!trimmed) return null;
 
-  const sideMatch = trimmed.match(SIDE_RE);
+  if (!SOFT_RE.test(trimmed)) return null;
+
+  const sideMatch = trimmed.match(SIDE_LINE_RE);
   if (!sideMatch) return null;
+  const labeledSide = labelToSide(sideMatch[1]);
 
   const entryMatch = trimmed.match(ENTRY_RE);
   const slMatch = trimmed.match(SL_RE);
@@ -84,28 +155,37 @@ export function parseSignal(text: string): ParsedSignal | null {
   takeProfits.sort((a, b) => a.index - b.index);
   if (takeProfits.length < 3 || takeProfits.length > 4) return null;
 
-  // Require contiguous TP1..TPn
   for (let i = 0; i < takeProfits.length; i++) {
     if (takeProfits[i].index !== i + 1) return null;
   }
 
   const entry = parseNumber(entryMatch[1]);
   const stopLoss = parseNumber(slMatch[1]);
-  if (![entry, stopLoss, ...takeProfits.map((t) => t.price)].every(Number.isFinite)) {
+  const tpPrices = takeProfits.map((t) => t.price);
+  if (![entry, stopLoss, ...tpPrices].every(Number.isFinite)) {
     return null;
   }
 
-  const side = sideMatch[1].toUpperCase() as Side;
-  const symbol = canonicalizeSymbol(symbols[0]);
+  const side = inferSideFromLevels({ entry, takeProfits: tpPrices, stopLoss });
+  if (!side) return null;
+
+  const warnings: string[] = [];
+  if (labeledSide && labeledSide !== side) {
+    warnings.push(
+      `Channel label ${sideMatch[1].trim()} ignored; inferred ${side} from TP/SL vs entry ${entry}`,
+    );
+  }
 
   return {
     side,
     symbols,
-    symbol,
+    symbol: canonicalizeSymbol(symbols[0]),
     entry,
-    takeProfits: takeProfits.map((t) => t.price),
+    takeProfits: tpPrices,
     stopLoss,
     rawText: trimmed,
+    soft: true,
+    warnings,
   };
 }
 

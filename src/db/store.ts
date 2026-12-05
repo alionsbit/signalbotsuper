@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
-import type { ParsedSignal } from "../parse/signal.js";
+import { inferSideFromLevels, type ParsedSignal } from "../parse/signal.js";
 import type { DailyOhlc, SettlementResult } from "../settle/settle.js";
 import type { PriceProviderName } from "../prices/provider.js";
 
@@ -85,6 +85,24 @@ export class Store {
         provider TEXT,
         created_at TEXT NOT NULL,
         FOREIGN KEY (signal_id) REFERENCES signals(id)
+      );
+
+      -- Live crypto TP/BE alerts already posted to VIP (idempotent).
+      CREATE TABLE IF NOT EXISTS live_alerts (
+        signal_id INTEGER NOT NULL,
+        kind TEXT NOT NULL, -- 'tp1' | 'tp2' | 'tp3' | 'tp4' | 'be'
+        posted_at TEXT NOT NULL,
+        price REAL,
+        PRIMARY KEY (signal_id, kind),
+        FOREIGN KEY (signal_id) REFERENCES signals(id)
+      );
+
+      -- Short-TTL last-price cache so live polls do not burn free quote quota.
+      CREATE TABLE IF NOT EXISTS quote_cache (
+        symbol TEXT PRIMARY KEY,
+        price REAL NOT NULL,
+        provider TEXT NOT NULL,
+        fetched_at TEXT NOT NULL
       );
 
       CREATE INDEX IF NOT EXISTS idx_signals_day ON signals(signal_day);
@@ -260,19 +278,109 @@ export class Store {
       .all(settleDay) as Array<StoredSettlement & { side: string; symbol: string; entry: number }>;
   }
 
+  /**
+   * Unsettled signals with signal_day >= minDay (inclusive), oldest first.
+   * Used by the crypto live-alert poller.
+   */
+  listUnsettledSignalsSince(minDay: string): StoredSignal[] {
+    return this.db
+      .prepare(
+        `SELECT s.id, s.chat_id as chatId, s.message_id as messageId, s.side, s.symbol, s.entry,
+                s.take_profits_json as takeProfitsJson, s.stop_loss as stopLoss, s.raw_text as rawText,
+                s.received_at as receivedAt, s.signal_day as signalDay
+         FROM signals s
+         LEFT JOIN settlements st ON st.signal_id = s.id
+         WHERE s.signal_day >= ? AND st.id IS NULL
+         ORDER BY s.id ASC`,
+      )
+      .all(minDay) as StoredSignal[];
+  }
+
+  listLiveAlertKinds(signalId: number): string[] {
+    const rows = this.db
+      .prepare(`SELECT kind FROM live_alerts WHERE signal_id = ?`)
+      .all(signalId) as Array<{ kind: string }>;
+    return rows.map((r) => r.kind);
+  }
+
+  /** Insert alert row; returns true if newly recorded (not a duplicate). */
+  recordLiveAlert(input: {
+    signalId: number;
+    kind: string;
+    postedAt: string;
+    price: number | null;
+  }): boolean {
+    const info = this.db
+      .prepare(
+        `INSERT OR IGNORE INTO live_alerts (signal_id, kind, posted_at, price)
+         VALUES (@signalId, @kind, @postedAt, @price)`,
+      )
+      .run({
+        signalId: input.signalId,
+        kind: input.kind,
+        postedAt: input.postedAt,
+        price: input.price,
+      });
+    return info.changes > 0;
+  }
+
+  getCachedQuote(
+    symbol: string,
+  ): { price: number; provider: string; fetchedAt: string } | undefined {
+    return this.db
+      .prepare(
+        `SELECT price, provider, fetched_at as fetchedAt FROM quote_cache WHERE symbol = ?`,
+      )
+      .get(symbol) as { price: number; provider: string; fetchedAt: string } | undefined;
+  }
+
+  putCachedQuote(input: {
+    symbol: string;
+    price: number;
+    provider: string;
+    fetchedAt: string;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO quote_cache (symbol, price, provider, fetched_at)
+         VALUES (@symbol, @price, @provider, @fetchedAt)
+         ON CONFLICT(symbol) DO UPDATE SET
+           price = excluded.price,
+           provider = excluded.provider,
+           fetched_at = excluded.fetched_at`,
+      )
+      .run(input);
+  }
+
   close(): void {
     this.db.close();
   }
 }
 
 export function storedToParsed(row: StoredSignal): ParsedSignal {
+  const takeProfits = JSON.parse(row.takeProfitsJson) as number[];
+  const storedSide = row.side as ParsedSignal["side"];
+  const inferred =
+    inferSideFromLevels({
+      entry: row.entry,
+      takeProfits,
+      stopLoss: row.stopLoss,
+    }) ?? storedSide;
+  const warnings: string[] = [];
+  if (inferred !== storedSide) {
+    warnings.push(
+      `Stored side ${storedSide} differs from levels-inferred ${inferred}; using inferred for settle`,
+    );
+  }
   return {
-    side: row.side as ParsedSignal["side"],
+    side: inferred,
     symbols: [row.symbol],
     symbol: row.symbol,
     entry: row.entry,
-    takeProfits: JSON.parse(row.takeProfitsJson) as number[],
+    takeProfits,
     stopLoss: row.stopLoss,
     rawText: row.rawText,
+    soft: /#SOFT\b/i.test(row.rawText),
+    warnings,
   };
 }

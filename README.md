@@ -1,8 +1,23 @@
 # signalbotsuper — Telegram VIP stats bot
 
-Parses LONG/SHORT signals from a VIP Telegram group, settles them at **22:00 Europe/Podgorica** against free daily OHLC, and posts a pip report (+/− per signal and day total).
+Parses LONG/SHORT signals from a VIP Telegram channel, settles them at **22:00 Europe/Podgorica** against free daily OHLC, and posts a pip report (+/− per signal and day total).
+
+**Live crypto alerts:** when a BTC/ETH take-profit is tagged intra-day, the bot posts to the VIP channel (e.g. «Первый тейк-профит достигнут!» / «Стоп-лосс в безубыток!»). Gold/forex keep the daily settle path only. Test period uses **Bitcoin** signals; from Monday focus **gold** — both symbols are already mapped (no hard switch).
 
 ## Signal format
+
+Requires `#SOFT` plus entry zone and stop (RU or Latin). Example (RU Bitcoin soft):
+
+```
+ШОРТ
+BITCOIN | BTC | BTCUSD
+Зона входа: 43094
+Цели: TP1 43943 TP2 44792 TP3 45641
+Стоп: 42189
+#SOFT
+```
+
+Latin / gold-style still works when tagged `#SOFT`:
 
 ```
 SHORT
@@ -13,14 +28,19 @@ Ciljevi:
 → TP2: 3642.55
 → TP3: 3638.9
 SL: 3655.32
+#SOFT
 ```
 
-- Side: `LONG` or `SHORT`
-- Symbols: aliases on one line (`GOLD` / `ZLATO` / `XAUUSD` → one quote ticker)
+- Side **line** (`LONG`/`SHORT`/`ЛОНГ`/`ШОРТ`) is structural only — **side is inferred from levels** (TPs/SL vs entry), not from the label
+- Levels are saved **as written** (no mirroring)
+- Entry: `Зона входа:` / `Zona ulaza:`
+- Stop: `Стоп:` / `SL:`
+- Symbols: aliases on one line (`BITCOIN`/`BTC`/`BTCUSD`, `GOLD`/`ZLATO`/`XAUUSD`, …)
 - 3 TPs → **33%** each; 4 TPs → **25%** each
 - After a hit TP, remaining size → **BE** if the next TP is not hit
 - No TP → full **SL**
 - Weighted pips on closed legs
+- If the channel label disagrees with inferred side, a warning is logged / shown in `/stats`
 
 ## Stack
 
@@ -57,10 +77,15 @@ cp .env.example .env
 |---|---|---|
 | `TELEGRAM_BOT_TOKEN` | yes | From BotFather |
 | `VIP_CHAT_ID` | yes | VIP group chat id |
+| `ADMIN_USER_ID` | no* | Telegram user id allowed to run admin commands (`/stats`, `/help`, …). Others are ignored silently. *Needed for live admin stats. |
 | `TWELVEDATA_API_KEY` | no | Used only if Yahoo and Stooq both fail |
 | `SQLITE_PATH` | no | Default `./data/vip-stats.db` |
 | `REPORT_TZ` | no | Default `Europe/Podgorica` |
 | `REPORT_CRON` | no | Default `0 22 * * *` |
+| `LIVE_ALERTS_ENABLED` | no | Default `true` — crypto TP/BE posts to VIP |
+| `LIVE_ALERT_INTERVAL_MS` | no | Default `180000` (3 min poll) |
+| `LIVE_QUOTE_TTL_MS` | no | Default `120000` (reuse last quote) |
+| `LIVE_ALERT_LOOKBACK_DAYS` | no | Default `2` unsettled crypto days to watch |
 
 ### 4. Install & run
 
@@ -80,7 +105,30 @@ npm run settle:once -- 2026-12-05
 DRY_RUN=1 npm run settle:once -- 2026-12-05   # print only, no Telegram post
 ```
 
-Commands in the VIP chat: `/ping`, `/settle_today`.
+### Admin commands (DM or any chat)
+
+Only the Telegram user id in `ADMIN_USER_ID` can run these; everyone else is ignored silently.
+
+| Command | Effect |
+|---|---|
+| `/start` | Bot status **plus** the same live day snapshot as `/stats` (open/settled, pips, +/−) |
+| `/stats` / `/statistika` | Live day snapshot: open vs settled signals, pips, +/− — **no wait for 22:00**; provisional OHLC preview is **not** written to the DB |
+| `/settle_today` | Settle today and post the VIP report now |
+| `/help` | List admin commands |
+| `/ping` | Liveness check |
+
+## Live crypto TP / BE alerts
+
+Every few minutes (default **3 min**), the bot:
+
+1. Loads unsettled **crypto** signals (BTC/ETH; gold/forex skipped)
+2. Fetches **one last price per unique symbol**, cached for ~2 min
+3. Posts new VIP messages when contiguous TPs are tagged, e.g.:
+   - `🎯 Первый тейк-профит достигнут!` (then Второй / Третий / Четвёртый)
+   - `🛡 Стоп-лосс в безубыток!` once remaining size moves to BE after a TP
+4. Records each alert in SQLite so restarts do not double-post
+
+Typical extra quota: ≤ a few Yahoo/Stooq GETs per interval × unique open crypto symbols (usually 0–1).
 
 ## Settlement schedule
 
@@ -112,16 +160,23 @@ So free quota comfortably covers a typical day with large margin.
 
 ```
 src/
-  index.ts           # bot entry
+  index.ts           # bot entry + admin commands
+  admin.ts           # ADMIN_USER_ID gating
+  alerts/live.ts     # crypto TP/BE channel alerts
   parse/signal.ts    # signal parser + TP weights
   settle/settle.ts   # OHLC settlement + weighted pips
   prices/            # Yahoo / Stooq / Twelve Data + symbol map
   db/store.ts        # SQLite
   report/daily.ts    # settle + format + post
-  schedule.ts        # 22:00 cron
+  report/live.ts     # live /stats snapshot (no settle write)
+  schedule.ts        # 22:00 cron + live-alert poller
   cli/settle-once.ts # manual settle
-tests/               # fixture tests (parse + settle + provider fallback)
+tests/               # fixture tests (parse + settle + provider + admin + live + alerts)
 ```
+
+## Vercel note
+
+The GitHub repo may be linked to Vercel projects. This bot is **not** meant to run on Vercel (long polling + SQLite). `vercel.json` deploys a static stub under `public/` so preview checks can pass; run the bot with `npm run dev` / `npm start` on a normal Node host.
 
 ## License
 
