@@ -1,0 +1,7 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "echo 'skip — Telegram bot; no Vercel runtime deps'",
+  "buildCommand": "echo 'skip — static stub only'",
+  "outputDirectory": "public"
+}

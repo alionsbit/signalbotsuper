@@ -123,6 +123,10 @@ src/
 tests/               # fixture tests (parse + settle + provider fallback)
 ```
 
+## Vercel note
+
+The GitHub repo may be linked to Vercel projects. This bot is **not** meant to run on Vercel (long polling + SQLite). `vercel.json` deploys a static stub under `public/` so preview checks can pass; run the bot with `npm run dev` / `npm start` on a normal Node host.
+
 ## License
 
 MIT
