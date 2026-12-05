@@ -86,37 +86,75 @@ async function main(): Promise<void> {
     }
   });
 
-  bot.on("message:text", async (ctx) => {
+  /**
+   * VIP is a Telegram channel — posts arrive as `channel_post`, not `message`.
+   * Groups/supergroups still use `message`. Same parse/save path for both.
+   */
+  const ingestVipText = async (ctx: {
+    chat: { id: number };
+    msg: { text?: string; date: number; message_id: number };
+    reply: (
+      text: string,
+      other?: { reply_parameters?: { message_id: number } },
+    ) => Promise<unknown>;
+  }): Promise<void> => {
     const chatId = String(ctx.chat.id);
     if (chatId !== config.vipChatId) return;
 
-    const text = ctx.message.text;
-    const parsed = parseSignal(text);
-    if (!parsed) return;
+    const text = ctx.msg.text;
+    if (!text) return;
 
-    const receivedAt = DateTime.fromSeconds(ctx.message.date, { zone: "utc" })
+    const parsed = parseSignal(text);
+    if (!parsed) {
+      console.log(
+        `[bot] VIP text ignored (not a signal) chat=${chatId} msg=${ctx.msg.message_id}`,
+      );
+      return;
+    }
+
+    const receivedAt = DateTime.fromSeconds(ctx.msg.date, { zone: "utc" })
       .setZone(config.reportTz)
       .toISO()!;
-    const signalDay = DateTime.fromSeconds(ctx.message.date, { zone: "utc" })
+    const signalDay = DateTime.fromSeconds(ctx.msg.date, { zone: "utc" })
       .setZone(config.reportTz)
       .toISODate()!;
 
     const inserted = store.insertSignal({
       chatId,
-      messageId: ctx.message.message_id,
+      messageId: ctx.msg.message_id,
       parsed,
       receivedAt,
       signalDay,
     });
 
-    if (!inserted) return;
+    if (!inserted) {
+      console.log(
+        `[bot] signal already stored chat=${chatId} msg=${ctx.msg.message_id}`,
+      );
+      return;
+    }
 
-    await ctx.reply(
-      `📥 Signal saved: ${parsed.side} ${parsed.symbol} @ ${parsed.entry} ` +
-        `(TP×${parsed.takeProfits.length}, SL ${parsed.stopLoss})`,
-      { reply_parameters: { message_id: ctx.message.message_id } },
+    console.log(
+      `[bot] signal saved ${parsed.side} ${parsed.symbol} @ ${parsed.entry} ` +
+        `msg=${ctx.msg.message_id} day=${signalDay}`,
     );
-  });
+
+    try {
+      await ctx.reply(
+        `📥 Signal saved: ${parsed.side} ${parsed.symbol} @ ${parsed.entry} ` +
+          `(TP×${parsed.takeProfits.length}, SL ${parsed.stopLoss})`,
+        { reply_parameters: { message_id: ctx.msg.message_id } },
+      );
+    } catch (err) {
+      // Channels may disallow bot replies; save already succeeded.
+      console.warn(
+        `[bot] signal saved but reply failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
+  bot.on("message:text", ingestVipText);
+  bot.on("channel_post:text", ingestVipText);
 
   bot.catch((err) => {
     console.error("[bot] error", err);
