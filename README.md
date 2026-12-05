@@ -1,6 +1,8 @@
 # signalbotsuper — Telegram VIP stats bot
 
-Parses LONG/SHORT signals from a VIP Telegram group, settles them at **22:00 Europe/Podgorica** against free daily OHLC, and posts a pip report (+/− per signal and day total).
+Parses LONG/SHORT signals from a VIP Telegram channel, settles them at **22:00 Europe/Podgorica** against free daily OHLC, and posts a pip report (+/− per signal and day total).
+
+**Live crypto alerts:** when a BTC/ETH take-profit is tagged intra-day, the bot posts to the VIP channel (e.g. «Первый тейк-профит достигнут!» / «Стоп-лосс в безубыток!»). Gold/forex keep the daily settle path only. Test period uses **Bitcoin** signals; from Monday focus **gold** — both symbols are already mapped (no hard switch).
 
 ## Signal format
 
@@ -62,6 +64,10 @@ cp .env.example .env
 | `SQLITE_PATH` | no | Default `./data/vip-stats.db` |
 | `REPORT_TZ` | no | Default `Europe/Podgorica` |
 | `REPORT_CRON` | no | Default `0 22 * * *` |
+| `LIVE_ALERTS_ENABLED` | no | Default `true` — crypto TP/BE posts to VIP |
+| `LIVE_ALERT_INTERVAL_MS` | no | Default `180000` (3 min poll) |
+| `LIVE_QUOTE_TTL_MS` | no | Default `120000` (reuse last quote) |
+| `LIVE_ALERT_LOOKBACK_DAYS` | no | Default `2` unsettled crypto days to watch |
 
 ### 4. Install & run
 
@@ -87,10 +93,24 @@ Only the Telegram user id in `ADMIN_USER_ID` can run these; everyone else is ign
 
 | Command | Effect |
 |---|---|
+| `/start` | Bot status **plus** the same live day snapshot as `/stats` (open/settled, pips, +/−) |
 | `/stats` / `/statistika` | Live day snapshot: open vs settled signals, pips, +/− — **no wait for 22:00**; provisional OHLC preview is **not** written to the DB |
 | `/settle_today` | Settle today and post the VIP report now |
 | `/help` | List admin commands |
 | `/ping` | Liveness check |
+
+## Live crypto TP / BE alerts
+
+Every few minutes (default **3 min**), the bot:
+
+1. Loads unsettled **crypto** signals (BTC/ETH; gold/forex skipped)
+2. Fetches **one last price per unique symbol**, cached for ~2 min
+3. Posts new VIP messages when contiguous TPs are tagged, e.g.:
+   - `🎯 Первый тейк-профит достигнут!` (then Второй / Третий / Четвёртый)
+   - `🛡 Стоп-лосс в безубыток!` once remaining size moves to BE after a TP
+4. Records each alert in SQLite so restarts do not double-post
+
+Typical extra quota: ≤ a few Yahoo/Stooq GETs per interval × unique open crypto symbols (usually 0–1).
 
 ## Settlement schedule
 
@@ -124,15 +144,16 @@ So free quota comfortably covers a typical day with large margin.
 src/
   index.ts           # bot entry + admin commands
   admin.ts           # ADMIN_USER_ID gating
+  alerts/live.ts     # crypto TP/BE channel alerts
   parse/signal.ts    # signal parser + TP weights
   settle/settle.ts   # OHLC settlement + weighted pips
   prices/            # Yahoo / Stooq / Twelve Data + symbol map
   db/store.ts        # SQLite
   report/daily.ts    # settle + format + post
   report/live.ts     # live /stats snapshot (no settle write)
-  schedule.ts        # 22:00 cron
+  schedule.ts        # 22:00 cron + live-alert poller
   cli/settle-once.ts # manual settle
-tests/               # fixture tests (parse + settle + provider + admin + live)
+tests/               # fixture tests (parse + settle + provider + admin + live + alerts)
 ```
 
 ## License

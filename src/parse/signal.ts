@@ -28,6 +28,15 @@ const SYMBOL_ALIASES: Record<string, string> = {
   EURUSD: "EURUSD",
   GBPUSD: "GBPUSD",
   USDJPY: "USDJPY",
+  // Weekend test: Bitcoin signals; from Monday focus gold (same mapper — no hard switch).
+  BTC: "BTCUSD",
+  BITCOIN: "BTCUSD",
+  BTCUSD: "BTCUSD",
+  BTCUSDT: "BTCUSD",
+  ETH: "ETHUSD",
+  ETHEREUM: "ETHUSD",
+  ETHUSD: "ETHUSD",
+  ETHUSDT: "ETHUSD",
 };
 
 function parseNumber(raw: string): number {

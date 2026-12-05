@@ -4,7 +4,7 @@ import { ADMIN_HELP_TEXT, isAdminUser } from "./admin.js";
 import { loadConfig } from "./config.js";
 import { Store } from "./db/store.js";
 import { parseSignal } from "./parse/signal.js";
-import { startDailyReportScheduler } from "./schedule.js";
+import { startDailyReportScheduler, startLiveAlertPoller } from "./schedule.js";
 import { runAndPostDailyReport } from "./report/daily.js";
 import { buildLiveStats } from "./report/live.js";
 
@@ -23,11 +23,27 @@ async function main(): Promise<void> {
 
   bot.command("start", async (ctx) => {
     if (!(await requireAdmin(ctx))) return;
-    await ctx.reply(
+    const intro =
       "VIP stats bot online.\n" +
-        "I parse LONG/SHORT signals in the VIP group and post a pip report at 22:00 Europe/Podgorica.\n\n" +
-        ADMIN_HELP_TEXT,
-    );
+      "I parse LONG/SHORT signals in the VIP channel, post crypto TP/BE live alerts, " +
+      "and settle a pip report at 22:00 Europe/Podgorica.\n" +
+      "Test period: Bitcoin signals; from Monday focus gold (symbols already mapped).\n";
+    try {
+      const report = await buildLiveStats({ store, config });
+      // Telegram hard limit 4096 — split if needed.
+      const combined = `${intro}\n${report.text}\n\n${ADMIN_HELP_TEXT}`;
+      if (combined.length <= 4000) {
+        await ctx.reply(combined);
+      } else {
+        await ctx.reply(`${intro}\n${ADMIN_HELP_TEXT}`);
+        await ctx.reply(report.text);
+      }
+    } catch (err) {
+      console.error(err);
+      await ctx.reply(
+        `${intro}\n\n${ADMIN_HELP_TEXT}\n\nStats failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   });
 
   bot.command("help", async (ctx) => {
@@ -107,9 +123,13 @@ async function main(): Promise<void> {
   });
 
   startDailyReportScheduler({ bot, store, config });
+  startLiveAlertPoller({ bot, store, config });
 
   console.log(
     `[bot] adminUserId=${config.adminUserId ?? "(unset — admin commands disabled)"}`,
+  );
+  console.log(
+    `[bot] vipChatId=${config.vipChatId} liveAlerts=${config.liveAlertsEnabled}`,
   );
   console.log("[bot] starting long polling…");
   await bot.start({

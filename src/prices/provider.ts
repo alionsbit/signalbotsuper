@@ -161,6 +161,100 @@ export async function fetchTwelveDataDaily(
   return { date, open, high, low, close };
 }
 
+export type LastPriceResult = {
+  symbol: string;
+  price: number;
+  provider: PriceProviderName;
+  fetchedAt: string;
+};
+
+/**
+ * Yahoo last price via short chart range (no API key).
+ * Prefer meta.regularMarketPrice; fall back to latest close.
+ */
+export async function fetchYahooLastPrice(
+  symbol: string,
+  fetchImpl: typeof fetch,
+): Promise<number> {
+  const route = routeSymbol(symbol);
+  const url =
+    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(route.yahoo)}` +
+    `?interval=5m&range=1d`;
+  const text = await fetchText(url, fetchImpl);
+  const json = JSON.parse(text) as {
+    chart?: {
+      result?: Array<{
+        meta?: { regularMarketPrice?: number };
+        indicators?: { quote?: Array<{ close?: (number | null)[] }> };
+      }>;
+    };
+  };
+  const result = json.chart?.result?.[0];
+  const metaPrice = result?.meta?.regularMarketPrice;
+  if (typeof metaPrice === "number" && Number.isFinite(metaPrice)) return metaPrice;
+
+  const closes = result?.indicators?.quote?.[0]?.close ?? [];
+  for (let i = closes.length - 1; i >= 0; i--) {
+    const c = closes[i];
+    if (typeof c === "number" && Number.isFinite(c)) return c;
+  }
+  throw new Error(`Yahoo: no last price for ${route.yahoo}`);
+}
+
+/**
+ * Stooq last-row CSV (no API key): Date,Time,Open,High,Low,Close,Volume
+ */
+export async function fetchStooqLastPrice(
+  symbol: string,
+  fetchImpl: typeof fetch,
+): Promise<number> {
+  const route = routeSymbol(symbol);
+  const url = `https://stooq.com/q/l/?s=${encodeURIComponent(route.stooq)}&f=sd2t2ohlcv&h&e=csv`;
+  const text = await fetchText(url, fetchImpl);
+  const lines = text.trim().split(/\r?\n/);
+  if (lines.length < 2) throw new Error(`Stooq: empty last quote for ${route.stooq}`);
+  const cols = lines[1].split(",");
+  // Symbol,Date,Time,Open,High,Low,Close,Volume
+  const close = Number(cols[6] ?? cols[cols.length - 2]);
+  if (!Number.isFinite(close)) {
+    throw new Error(`Stooq: bad last price for ${route.stooq}`);
+  }
+  return close;
+}
+
+/**
+ * Free-first last price for live crypto TP checks.
+ * Callers must cache aggressively (TTL) — poll every few minutes only.
+ */
+export async function fetchLastPrice(opts: {
+  symbol: string;
+  twelveDataApiKey?: string;
+  fetchImpl?: typeof fetch;
+  fetchedAt?: string;
+}): Promise<LastPriceResult> {
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const fetchedAt = opts.fetchedAt ?? new Date().toISOString();
+  const errors: string[] = [];
+
+  try {
+    const price = await fetchYahooLastPrice(opts.symbol, fetchImpl);
+    return { symbol: opts.symbol, price, provider: "yahoo", fetchedAt };
+  } catch (err) {
+    errors.push(`yahoo: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  try {
+    const price = await fetchStooqLastPrice(opts.symbol, fetchImpl);
+    return { symbol: opts.symbol, price, provider: "stooq", fetchedAt };
+  } catch (err) {
+    errors.push(`stooq: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  throw new Error(
+    `All last-price providers failed for ${opts.symbol}: ${errors.join("; ")}`,
+  );
+}
+
 /**
  * Free-first OHLC: Yahoo → Stooq → optional Twelve Data.
  * Callers should cache 1 bar / symbol / day.

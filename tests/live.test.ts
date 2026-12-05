@@ -34,6 +34,10 @@ const baseConfig = (sqlitePath: string): AppConfig => ({
   sqlitePath,
   reportTz: "Europe/Podgorica",
   reportCron: "0 22 * * *",
+  liveAlertIntervalMs: 180_000,
+  liveQuoteTtlMs: 120_000,
+  liveAlertLookbackDays: 2,
+  liveAlertsEnabled: true,
 });
 
 describe("buildLiveStats", () => {
