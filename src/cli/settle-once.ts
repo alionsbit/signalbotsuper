@@ -2,7 +2,7 @@
  * Manual settle for a given day (defaults to today in REPORT_TZ).
  * Usage: npm run settle:once -- [YYYY-MM-DD]
  *
- * Posts to VIP chat when TELEGRAM_BOT_TOKEN + VIP_CHAT_ID are set.
+ * Posts to REPORT_CHAT_ID / REPORT_USER_ID DM (never VIP).
  * For dry-run without Telegram, set DRY_RUN=1.
  */
 import { Bot } from "grammy";
@@ -24,6 +24,8 @@ async function main(): Promise<void> {
       store,
       day,
       tz: config.reportTz,
+      startingBalanceUsd: config.startingBalanceUsd,
+      riskPercentPerSignal: config.riskPercentPerSignal,
       twelveDataApiKey: config.twelveDataApiKey,
     });
     console.log(report.text);
