@@ -1,37 +1,69 @@
 import { Bot } from "grammy";
 import { DateTime } from "luxon";
+import { ADMIN_HELP_TEXT, isAdminUser } from "./admin.js";
 import { loadConfig } from "./config.js";
 import { Store } from "./db/store.js";
 import { parseSignal } from "./parse/signal.js";
 import { startDailyReportScheduler } from "./schedule.js";
 import { runAndPostDailyReport } from "./report/daily.js";
+import { buildLiveStats } from "./report/live.js";
 
 async function main(): Promise<void> {
   const config = loadConfig();
   const store = new Store(config.sqlitePath);
   const bot = new Bot(config.telegramBotToken);
 
+  const requireAdmin = async (
+    ctx: { from?: { id: number }; reply: (text: string) => Promise<unknown> },
+  ): Promise<boolean> => {
+    if (isAdminUser(ctx.from?.id, config.adminUserId)) return true;
+    // Silent reject — do not advertise admin commands to others.
+    return false;
+  };
+
   bot.command("start", async (ctx) => {
+    if (!(await requireAdmin(ctx))) return;
     await ctx.reply(
       "VIP stats bot online.\n" +
-        "I parse LONG/SHORT signals in the VIP group and post a pip report at 22:00 Europe/Podgorica.\n" +
-        "Commands: /ping, /settle_today (admins).",
+        "I parse LONG/SHORT signals in the VIP group and post a pip report at 22:00 Europe/Podgorica.\n\n" +
+        ADMIN_HELP_TEXT,
     );
   });
 
+  bot.command("help", async (ctx) => {
+    if (!(await requireAdmin(ctx))) return;
+    await ctx.reply(ADMIN_HELP_TEXT);
+  });
+
   bot.command("ping", async (ctx) => {
+    if (!(await requireAdmin(ctx))) return;
     await ctx.reply("pong");
   });
 
-  bot.command("settle_today", async (ctx) => {
-    const chatId = String(ctx.chat?.id ?? "");
-    if (chatId !== config.vipChatId) {
-      await ctx.reply("This command only works in the configured VIP chat.");
-      return;
+  const replyLiveStats = async (ctx: {
+    from?: { id: number };
+    reply: (text: string) => Promise<unknown>;
+  }): Promise<void> => {
+    if (!(await requireAdmin(ctx))) return;
+    try {
+      const report = await buildLiveStats({ store, config });
+      await ctx.reply(report.text);
+    } catch (err) {
+      console.error(err);
+      await ctx.reply(`Stats failed: ${err instanceof Error ? err.message : String(err)}`);
     }
+  };
+
+  bot.command("stats", replyLiveStats);
+  bot.command("statistika", replyLiveStats);
+
+  bot.command("settle_today", async (ctx) => {
+    if (!(await requireAdmin(ctx))) return;
     try {
       const report = await runAndPostDailyReport({ bot, store, config });
-      await ctx.reply(`Settled ${report.lines.length} signal(s). Total ${report.totalPips.toFixed(1)} pips.`);
+      await ctx.reply(
+        `Settled ${report.lines.length} signal(s). Total ${report.totalPips.toFixed(1)} pips. Posted to VIP chat.`,
+      );
     } catch (err) {
       console.error(err);
       await ctx.reply(`Settle failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -76,6 +108,9 @@ async function main(): Promise<void> {
 
   startDailyReportScheduler({ bot, store, config });
 
+  console.log(
+    `[bot] adminUserId=${config.adminUserId ?? "(unset — admin commands disabled)"}`,
+  );
   console.log("[bot] starting long polling…");
   await bot.start({
     onStart: (info) => console.log(`[bot] @${info.username} ready`),

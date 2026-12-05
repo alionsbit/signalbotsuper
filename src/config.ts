@@ -1,8 +1,11 @@
 import "dotenv/config";
+import { parseAdminUserId } from "./admin.js";
 
 export type AppConfig = {
   telegramBotToken: string;
   vipChatId: string;
+  /** Telegram user id allowed to run admin commands (/stats, /help, …). */
+  adminUserId?: string;
   twelveDataApiKey?: string;
   sqlitePath: string;
   reportTz: string;
@@ -23,6 +26,8 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
     telegramBotToken: overrides.telegramBotToken ?? required("TELEGRAM_BOT_TOKEN"),
     vipChatId: overrides.vipChatId ?? required("VIP_CHAT_ID"),
+    adminUserId:
+      overrides.adminUserId ?? parseAdminUserId(process.env.ADMIN_USER_ID),
     twelveDataApiKey:
       overrides.twelveDataApiKey ??
       (process.env.TWELVEDATA_API_KEY?.trim() || undefined),
