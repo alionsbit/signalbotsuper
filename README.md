@@ -1,6 +1,8 @@
 # signalbotsuper — Telegram VIP stats bot
 
-Parses LONG/SHORT signals from a VIP Telegram group, settles them at **22:00 Europe/Podgorica** against free daily OHLC, and posts a pip report (+/− per signal and day total).
+Parses LONG/SHORT signals from a VIP Telegram channel, settles them at **22:00 Europe/Podgorica** against free daily OHLC, and posts a pip report (+/− per signal and day total).
+
+**Live crypto alerts:** when a BTC/ETH take-profit is tagged intra-day, the bot posts to the VIP channel (e.g. «Первый тейк-профит достигнут!» / «Стоп-лосс в безубыток!»). Gold/forex keep the daily settle path only. Test period uses **Bitcoin** signals; from Monday focus **gold** — both symbols are already mapped (no hard switch).
 
 ## Signal format
 
@@ -57,10 +59,15 @@ cp .env.example .env
 |---|---|---|
 | `TELEGRAM_BOT_TOKEN` | yes | From BotFather |
 | `VIP_CHAT_ID` | yes | VIP group chat id |
+| `ADMIN_USER_ID` | no* | Telegram user id allowed to run admin commands (`/stats`, `/help`, …). Others are ignored silently. *Needed for live admin stats. |
 | `TWELVEDATA_API_KEY` | no | Used only if Yahoo and Stooq both fail |
 | `SQLITE_PATH` | no | Default `./data/vip-stats.db` |
 | `REPORT_TZ` | no | Default `Europe/Podgorica` |
 | `REPORT_CRON` | no | Default `0 22 * * *` |
+| `LIVE_ALERTS_ENABLED` | no | Default `true` — crypto TP/BE posts to VIP |
+| `LIVE_ALERT_INTERVAL_MS` | no | Default `180000` (3 min poll) |
+| `LIVE_QUOTE_TTL_MS` | no | Default `120000` (reuse last quote) |
+| `LIVE_ALERT_LOOKBACK_DAYS` | no | Default `2` unsettled crypto days to watch |
 
 ### 4. Install & run
 
@@ -80,7 +87,30 @@ npm run settle:once -- 2026-12-05
 DRY_RUN=1 npm run settle:once -- 2026-12-05   # print only, no Telegram post
 ```
 
-Commands in the VIP chat: `/ping`, `/settle_today`.
+### Admin commands (DM or any chat)
+
+Only the Telegram user id in `ADMIN_USER_ID` can run these; everyone else is ignored silently.
+
+| Command | Effect |
+|---|---|
+| `/start` | Bot status **plus** the same live day snapshot as `/stats` (open/settled, pips, +/−) |
+| `/stats` / `/statistika` | Live day snapshot: open vs settled signals, pips, +/− — **no wait for 22:00**; provisional OHLC preview is **not** written to the DB |
+| `/settle_today` | Settle today and post the VIP report now |
+| `/help` | List admin commands |
+| `/ping` | Liveness check |
+
+## Live crypto TP / BE alerts
+
+Every few minutes (default **3 min**), the bot:
+
+1. Loads unsettled **crypto** signals (BTC/ETH; gold/forex skipped)
+2. Fetches **one last price per unique symbol**, cached for ~2 min
+3. Posts new VIP messages when contiguous TPs are tagged, e.g.:
+   - `🎯 Первый тейк-профит достигнут!` (then Второй / Третий / Четвёртый)
+   - `🛡 Стоп-лосс в безубыток!` once remaining size moves to BE after a TP
+4. Records each alert in SQLite so restarts do not double-post
+
+Typical extra quota: ≤ a few Yahoo/Stooq GETs per interval × unique open crypto symbols (usually 0–1).
 
 ## Settlement schedule
 
@@ -108,20 +138,43 @@ Cron `0 22 * * *` in timezone `Europe/Podgorica` (UTC+1 winter / UTC+2 summer). 
 
 So free quota comfortably covers a typical day with large margin.
 
+## MT5 demo copy bridge (optional)
+
+When `MT5_BRIDGE_ENABLED=true`, copyable VIP posts are forwarded to a localhost Python bridge (`bridge/mt5_bridge.py`, unit `mt5-bridge.service`).
+
+Copy filter: message must include **Зона входа**, **Стоп:**, and **#SOFT** (optional digits). Side text (LONG/SHORT/ШОРТ) is **ignored** — buy/sell is inferred from entry vs TP/SL numbers. The bridge places **N limit orders** at entry (N = TP count), equal size totaling ~**10%** of balance; each limit has its own TP; all share SL. After the first TP fills, remaining limits/positions move SL to **BE** (entry).
+
+Credentials stay in `mt5-bridge.env` on the host only (never commit).
+
+## Channel posts
+
+VIP chat is a channel — the bot listens to `channel_post:text` (and `message:text`) so signals are saved.
+
 ## Project layout
 
 ```
 src/
-  index.ts           # bot entry
-  parse/signal.ts    # signal parser + TP weights
+  index.ts           # bot entry + admin commands + channel_post + MT5 hook
+  admin.ts           # ADMIN_USER_ID gating
+  alerts/live.ts     # crypto TP/BE channel alerts
+  parse/signal.ts    # signal parser + geometry side + #SOFT filter
+  mt5/               # sizing, limit legs, HTTP client, DB sync
   settle/settle.ts   # OHLC settlement + weighted pips
   prices/            # Yahoo / Stooq / Twelve Data + symbol map
-  db/store.ts        # SQLite
+  db/store.ts        # SQLite (+ mt5_trades)
   report/daily.ts    # settle + format + post
-  schedule.ts        # 22:00 cron
+  report/live.ts     # live /stats snapshot (no settle write)
+  schedule.ts        # 22:00 cron + live-alert poller
   cli/settle-once.ts # manual settle
-tests/               # fixture tests (parse + settle + provider fallback)
+bridge/mt5_bridge.py # localhost MT5/paper bridge
+deploy/              # systemd unit + env example
+tests/               # fixture tests
 ```
+
+
+## Vercel note
+
+The GitHub repo may be linked to Vercel projects. This bot is **not** meant to run on Vercel (long polling + SQLite). `vercel.json` deploys a static stub under `public/` so preview checks can pass; run the bot with `npm run dev` / `npm start` on a normal Node host.
 
 ## License
 

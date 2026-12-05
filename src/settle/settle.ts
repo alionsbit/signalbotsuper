@@ -35,8 +35,23 @@ export function pipSizeFor(symbol: string): number {
   const s = symbol.toUpperCase();
   if (s === "XAUUSD" || s === "GOLD" || s === "ZLATO") return 0.1;
   if (s === "XAGUSD" || s === "SILVER" || s === "SREBRO") return 0.01;
+  if (s === "BTCUSD" || s === "BTC" || s === "BITCOIN") return 1;
+  if (s === "ETHUSD" || s === "ETH" || s === "ETHEREUM") return 0.1;
   if (s.endsWith("JPY")) return 0.01;
   return 0.0001;
+}
+
+/** True when `last` has tagged a TP or SL level for the given side. */
+export function priceTagsLevel(
+  side: Side,
+  kind: "tp" | "sl",
+  level: number,
+  last: number,
+): boolean {
+  if (side === "LONG") {
+    return kind === "tp" ? last >= level : last <= level;
+  }
+  return kind === "tp" ? last <= level : last >= level;
 }
 
 export function pipsBetween(side: Side, entry: number, exit: number, pipSize: number): number {
