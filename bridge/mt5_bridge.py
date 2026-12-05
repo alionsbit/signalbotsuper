@@ -526,12 +526,25 @@ class BridgeState:
             # Size off entry (limit price), not mark.
             constraints = self.backend.symbol_constraints(symbol)
             total_lots = self.backend.calc_lots(balance, entry, risk_fraction, constraints)
-            vols = self.backend.equal_volumes(total_lots, len(take_profits), constraints["volumeStep"])
+            # Always place N legs: if 10% notional < N×minLot (common on BTC), bump to N×min.
+            n = len(take_profits)
+            min_total = round(constraints["volumeMin"] * n, 8)
+            if total_lots < min_total:
+                LOG.warning(
+                    "lots %.8f < N*min %.8f — bumping so all %s TP limits can be placed",
+                    total_lots,
+                    min_total,
+                    n,
+                )
+                total_lots = min_total
+            if total_lots > constraints["volumeMax"]:
+                total_lots = constraints["volumeMax"]
+            vols = self.backend.equal_volumes(total_lots, n, constraints["volumeStep"])
             notional = balance * risk_fraction
 
             legs: list[LimitLegState] = []
             for i, tp in enumerate(take_profits):
-                vol = vols[i]
+                vol = vols[i] if i < len(vols) else 0.0
                 if vol <= 0:
                     continue
                 placed = self.backend.place_limit(

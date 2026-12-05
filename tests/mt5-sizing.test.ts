@@ -55,6 +55,21 @@ describe("mt5 sizing", () => {
     expect(lots).toBe(0.01);
   });
 
+  it("bumps BTC lots to N×min so 3 limit legs fit", () => {
+    const lots = lotsFromBalance({
+      balance: 10_000,
+      price: 90_000,
+      legCount: 3,
+      constraints: {
+        contractSize: 1,
+        volumeMin: 0.01,
+        volumeStep: 0.01,
+        volumeMax: 50,
+      },
+    });
+    expect(lots).toBe(0.03);
+  });
+
   it("splits partial volumes for 3 and 4 TPs", () => {
     expect(partialVolumes(0.09, 3, 0.01)).toEqual([0.03, 0.03, 0.03]);
     expect(partialVolumes(0.08, 4, 0.01)).toEqual([0.02, 0.02, 0.02, 0.02]);

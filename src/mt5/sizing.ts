@@ -59,10 +59,19 @@ export function lotsFromBalance(opts: {
   price: number;
   riskFraction?: number;
   constraints: SymbolVolumeConstraints;
+  /** If set, ensure total lots ≥ n × volumeMin so N limit legs can all be placed. */
+  legCount?: number;
 }): number {
   const notional = notionalFromBalance(opts.balance, opts.riskFraction ?? 0.1);
   const raw = rawLotsForNotional(notional, opts.price, opts.constraints.contractSize);
-  return normalizeLots(raw, opts.constraints);
+  let lots = normalizeLots(raw, opts.constraints);
+  if (opts.legCount && opts.legCount > 0) {
+    const minTotal = Number(
+      (opts.constraints.volumeMin * opts.legCount).toFixed(8),
+    );
+    if (lots < minTotal) lots = normalizeLots(minTotal, opts.constraints);
+  }
+  return lots;
 }
 
 /** Partial close volumes matching bot TP weights (3→33%, 4→25%). */
