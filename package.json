@@ -1,0 +1,52 @@
+{
+  "name": "signalbotsuper",
+  "version": "1.0.0",
+  "description": "Telegram VIP group signal stats bot — parse, settle TPs/SL at 22:00 Europe/Podgorica, report pips",
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "dev": "tsx src/index.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "settle:once": "tsx src/cli/settle-once.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/alionsbit/signalbotsuper.git"
+  },
+  "keywords": [
+    "telegram",
+    "trading",
+    "signals",
+    "vip",
+    "pips"
+  ],
+  "author": "",
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/alionsbit/signalbotsuper/issues"
+  },
+  "homepage": "https://github.com/alionsbit/signalbotsuper#readme",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "better-sqlite3": "^13.2.0",
+    "dotenv": "^18.0.10",
+    "grammy": "^1.48.0",
+    "luxon": "^3.7.2",
+    "node-cron": "^4.6.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/luxon": "^3.7.6",
+    "@types/node": "^22.15.21",
+    "@types/node-cron": "^3.0.11",
+    "tsx": "^4.23.15",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.4"
+  }
+}
