@@ -1,29 +1,45 @@
 import { describe, expect, it } from "vitest";
-import { isAdminUser, parseAdminUserId } from "../src/admin.js";
+import { isAdminUser, parseAdminUserId, parseAdminUserIds } from "../src/admin.js";
 
-describe("parseAdminUserId", () => {
-  it("accepts numeric ids", () => {
-    expect(parseAdminUserId("8674834278")).toBe("8674834278");
-    expect(parseAdminUserId(" 42 ")).toBe("42");
+describe("parseAdminUserIds", () => {
+  it("accepts single and list ids", () => {
+    expect(parseAdminUserIds("8674834278")).toEqual(["8674834278"]);
+    expect(parseAdminUserIds("6722858130,8674834278")).toEqual([
+      "6722858130",
+      "8674834278",
+    ]);
+    expect(parseAdminUserIds(" 6722858130 ; 8674834278 ")).toEqual([
+      "6722858130",
+      "8674834278",
+    ]);
   });
 
-  it("returns undefined for empty", () => {
-    expect(parseAdminUserId(undefined)).toBeUndefined();
-    expect(parseAdminUserId("")).toBeUndefined();
-    expect(parseAdminUserId("   ")).toBeUndefined();
+  it("returns empty for blank", () => {
+    expect(parseAdminUserIds(undefined)).toEqual([]);
+    expect(parseAdminUserIds("")).toEqual([]);
+    expect(parseAdminUserIds("   ")).toEqual([]);
   });
 
   it("rejects non-numeric", () => {
-    expect(() => parseAdminUserId("abc")).toThrow(/ADMIN_USER_ID/);
+    expect(() => parseAdminUserIds("abc")).toThrow(/ADMIN_USER_ID/);
+  });
+});
+
+describe("parseAdminUserId", () => {
+  it("returns first id", () => {
+    expect(parseAdminUserId("8674834278")).toBe("8674834278");
+    expect(parseAdminUserId("6722858130,8674834278")).toBe("6722858130");
   });
 });
 
 describe("isAdminUser", () => {
-  it("matches only the configured id", () => {
+  it("matches any configured id", () => {
+    const ids = ["6722858130", "8674834278"];
+    expect(isAdminUser(6722858130, ids)).toBe(true);
+    expect(isAdminUser("8674834278", ids)).toBe(true);
+    expect(isAdminUser(1, ids)).toBe(false);
+    expect(isAdminUser(6722858130, undefined)).toBe(false);
+    expect(isAdminUser(undefined, ids)).toBe(false);
     expect(isAdminUser(8674834278, "8674834278")).toBe(true);
-    expect(isAdminUser("8674834278", "8674834278")).toBe(true);
-    expect(isAdminUser(1, "8674834278")).toBe(false);
-    expect(isAdminUser(8674834278, undefined)).toBe(false);
-    expect(isAdminUser(undefined, "8674834278")).toBe(false);
   });
 });

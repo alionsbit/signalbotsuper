@@ -3,7 +3,13 @@ import type { AppConfig } from "../config.js";
 import { Store, storedToParsed } from "../db/store.js";
 import { fetchDailyOhlc } from "../prices/provider.js";
 import { settleSignal } from "../settle/settle.js";
-import { formatDayReport, type DayReport, type DayReportLine } from "./daily.js";
+import { usdFromPips } from "./pnl.js";
+import {
+  buildDepositTotals,
+  formatDayReport,
+  type DayReport,
+  type DayReportLine,
+} from "./daily.js";
 
 export type LiveStatsLine = DayReportLine & {
   /** True when pips come from a saved settlement row. */
@@ -19,14 +25,9 @@ export type LiveStatsReport = DayReport & {
   lines: LiveStatsLine[];
 };
 
-function formatSigned(pips: number): string {
-  const sign = pips > 0 ? "+" : "";
-  return `${sign}${pips.toFixed(1)}`;
-}
-
 /**
  * Build a live snapshot for `day` without writing settlements.
- * Settled rows reuse DB; open rows may get a provisional settle against current OHLC.
+ * Same rich report style as the 22:00 DM (deposit % footer) so /stats can preview.
  */
 export async function buildLiveStats(opts: {
   store: Store;
@@ -67,7 +68,6 @@ export async function buildLiveStats(opts: {
         tz,
         twelveDataApiKey: opts.config.twelveDataApiKey,
       });
-      // Cache quote for the day so repeated /stats don't burn quota; do NOT save settlements.
       opts.store.putCachedOhlc(symbol, fetched, fetched.provider, nowIso);
       ohlcBySymbol.set(symbol, { ohlc: fetched, provider: fetched.provider });
     } catch (err) {
@@ -89,6 +89,7 @@ export async function buildLiveStats(opts: {
         side: row.side,
         symbol: row.symbol,
         totalPips: existing.totalPips,
+        usdPnl: existing.usdPnl,
         summary: existing.summary,
         stillOpen: Boolean(existing.stillOpen),
         settled: true,
@@ -109,6 +110,7 @@ export async function buildLiveStats(opts: {
         side: row.side,
         symbol: row.symbol,
         totalPips: 0,
+        usdPnl: 0,
         summary: `${row.side} ${row.symbol} @ ${row.entry}: open (no OHLC yet)${warnSuffix}`,
         stillOpen: true,
         settled: false,
@@ -118,21 +120,32 @@ export async function buildLiveStats(opts: {
     }
 
     const result = settleSignal(parsed, quote.ohlc);
+    const usdPnl = result.stillOpen
+      ? 0
+      : usdFromPips({
+          totalPips: result.totalPips,
+          entry: parsed.entry,
+          stopLoss: parsed.stopLoss,
+          symbol: parsed.symbol,
+          startingBalanceUsd: opts.config.startingBalanceUsd,
+          riskPercentPerSignal: opts.config.riskPercentPerSignal,
+        });
+
     if (result.stillOpen) {
       openCount += 1;
+      provisionalCount += 1;
       lines.push({
         signalId: row.id,
         side: row.side,
         symbol: row.symbol,
         totalPips: result.totalPips,
+        usdPnl,
         summary: `${result.summary} [open]${warnSuffix}`,
         stillOpen: true,
         settled: false,
         provisional: true,
       });
-      provisionalCount += 1;
     } else {
-      // Would settle at 22:00 — show provisional outcome without persisting.
       openCount += 1;
       provisionalCount += 1;
       lines.push({
@@ -140,6 +153,7 @@ export async function buildLiveStats(opts: {
         side: row.side,
         symbol: row.symbol,
         totalPips: result.totalPips,
+        usdPnl,
         summary: `${result.summary} [provisional]${warnSuffix}`,
         stillOpen: false,
         settled: false,
@@ -148,34 +162,30 @@ export async function buildLiveStats(opts: {
     }
   }
 
-  const base = formatDayReport(day, lines);
-  const header = `📈 Live VIP stats — ${day} (Europe/Podgorica)`;
+  const dayUsd = lines.reduce((s, l) => s + l.usdPnl, 0);
+  const totals = buildDepositTotals({
+    store: opts.store,
+    day,
+    tz,
+    startingBalanceUsd: opts.config.startingBalanceUsd,
+    dayUsdOverride: dayUsd,
+  });
+
   const counts =
     `Open: ${openCount} · Settled: ${settledCount}` +
     (provisionalCount > 0 ? ` · Provisional: ${provisionalCount}` : "");
-  const body =
-    lines.length === 0
-      ? "Nema signala za danas."
-      : lines
-          .map((l, i) => {
-            const mark = l.settled
-              ? l.stillOpen
-                ? "⏳"
-                : l.totalPips >= 0
-                  ? "✅"
-                  : "❌"
-              : l.provisional
-                ? "🔎"
-                : "🔓";
-            const tag = l.settled ? "settled" : l.provisional ? "provisional" : "open";
-            return `${i + 1}. ${mark} [${tag}] ${l.side} ${l.symbol}: ${formatSigned(l.totalPips)} pips\n   ${l.summary}`;
-          })
-          .join("\n\n");
-  const footer = `\n\nUkupno: ${formatSigned(base.totalPips)} pips (${lines.length} signala)\n${counts}\n(Ne čeka 22:00; provisional nije upisan u DB.)`;
+
+  const base = formatDayReport({
+    day,
+    lines,
+    totals,
+    // Same style as daily report so /stats can preview the DM format.
+    header: `📊 VIP dnevni izvještaj — ${day} (Europe/Podgorica)`,
+    extraFooter: `${counts}\n(Ne čeka 22:00; provisional nije upisan u DB.)`,
+  });
 
   return {
     ...base,
-    text: `${header}\n\n${body}${footer}`,
     openCount,
     settledCount,
     provisionalCount,

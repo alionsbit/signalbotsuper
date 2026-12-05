@@ -16,7 +16,7 @@ async function main(): Promise<void> {
   const requireAdmin = async (
     ctx: { from?: { id: number }; reply: (text: string) => Promise<unknown> },
   ): Promise<boolean> => {
-    if (isAdminUser(ctx.from?.id, config.adminUserId)) return true;
+    if (isAdminUser(ctx.from?.id, config.adminUserIds)) return true;
     // Silent reject — do not advertise admin commands to others.
     return false;
   };
@@ -25,12 +25,12 @@ async function main(): Promise<void> {
     if (!(await requireAdmin(ctx))) return;
     const intro =
       "VIP stats bot online.\n" +
-      "I parse LONG/SHORT signals in the VIP channel, post crypto TP/BE live alerts, " +
-      "and settle a pip report at 22:00 Europe/Podgorica.\n" +
-      "Test period: Bitcoin signals; from Monday focus gold (symbols already mapped).\n";
+      "I parse soft signals from the VIP channel, DM crypto TP/BE alerts, " +
+      "and settle a rich pip/deposit report at 22:00 Europe/Podgorica " +
+      `(DM ${config.reportChatId} — never the VIP channel).\n` +
+      "Gold (XAUUSD/GOLD/ZLATO) quotes are mapped for Monday+ settle.\n";
     try {
       const report = await buildLiveStats({ store, config });
-      // Telegram hard limit 4096 — split if needed.
       const combined = `${intro}\n${report.text}\n\n${ADMIN_HELP_TEXT}`;
       if (combined.length <= 4000) {
         await ctx.reply(combined);
@@ -78,7 +78,8 @@ async function main(): Promise<void> {
     try {
       const report = await runAndPostDailyReport({ bot, store, config });
       await ctx.reply(
-        `Settled ${report.lines.length} signal(s). Total ${report.totalPips.toFixed(1)} pips. Posted to VIP chat.`,
+        `Settled ${report.lines.length} signal(s). Total ${report.totalPips.toFixed(1)} pips. ` +
+          `DM sent to ${config.reportChatId} (not VIP).`,
       );
     } catch (err) {
       console.error(err);
@@ -89,14 +90,11 @@ async function main(): Promise<void> {
   /**
    * VIP is a Telegram channel — posts arrive as `channel_post`, not `message`.
    * Groups/supergroups still use `message`. Same parse/save path for both.
+   * Ack + stats never go to VIP — DM reportChatId only.
    */
   const ingestVipText = async (ctx: {
     chat: { id: number };
     msg: { text?: string; date: number; message_id: number };
-    reply: (
-      text: string,
-      other?: { reply_parameters?: { message_id: number } },
-    ) => Promise<unknown>;
   }): Promise<void> => {
     const chatId = String(ctx.chat.id);
     if (chatId !== config.vipChatId) return;
@@ -149,23 +147,26 @@ async function main(): Promise<void> {
       parsed.warnings.length > 0
         ? `\n⚠️ ${parsed.warnings.join("\n⚠️ ")}`
         : "";
+    const ack =
+      `📥 Signal saved: ${parsed.side} ${parsed.symbol} @ ${parsed.entry} ` +
+      `(TP×${parsed.takeProfits.length}, SL ${parsed.stopLoss})` +
+      warnLine;
     try {
-      await ctx.reply(
-        `📥 Signal saved: ${parsed.side} ${parsed.symbol} @ ${parsed.entry} ` +
-          `(TP×${parsed.takeProfits.length}, SL ${parsed.stopLoss})` +
-          warnLine,
-        { reply_parameters: { message_id: ctx.msg.message_id } },
-      );
+      // Never reply in VIP channel — DM the report user.
+      await bot.api.sendMessage(config.reportChatId, ack);
     } catch (err) {
-      // Channels may disallow bot replies; save already succeeded.
       console.warn(
-        `[bot] signal saved but reply failed: ${err instanceof Error ? err.message : String(err)}`,
+        `[bot] signal saved but DM ack failed: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   };
 
-  bot.on("message:text", ingestVipText);
-  bot.on("channel_post:text", ingestVipText);
+  bot.on("message:text", async (ctx) => {
+    await ingestVipText({ chat: ctx.chat, msg: ctx.message });
+  });
+  bot.on("channel_post:text", async (ctx) => {
+    await ingestVipText({ chat: ctx.chat, msg: ctx.channelPost });
+  });
 
   bot.catch((err) => {
     console.error("[bot] error", err);
@@ -175,10 +176,11 @@ async function main(): Promise<void> {
   startLiveAlertPoller({ bot, store, config });
 
   console.log(
-    `[bot] adminUserId=${config.adminUserId ?? "(unset — admin commands disabled)"}`,
+    `[bot] adminUserIds=${config.adminUserIds.join(",") || "(unset — admin commands disabled)"}`,
   );
   console.log(
-    `[bot] vipChatId=${config.vipChatId} liveAlerts=${config.liveAlertsEnabled}`,
+    `[bot] vipChatId=${config.vipChatId} reportChatId=${config.reportChatId} ` +
+      `liveAlerts=${config.liveAlertsEnabled} startingBalanceUsd=${config.startingBalanceUsd}`,
   );
   console.log("[bot] starting long polling…");
   await bot.start({

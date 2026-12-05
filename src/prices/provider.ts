@@ -30,6 +30,35 @@ async function fetchText(url: string, fetchImpl: typeof fetch): Promise<string> 
   return res.text();
 }
 
+
+async function fetchYahooChartJson(
+  yahooSymbol: string,
+  period1: number,
+  period2: number,
+  fetchImpl: typeof fetch,
+): Promise<{
+  timestamp?: number[];
+  indicators?: { quote?: Array<{ open?: (number | null)[]; high?: (number | null)[]; low?: (number | null)[]; close?: (number | null)[] }> };
+  meta?: { timezone?: string; exchangeTimezoneName?: string };
+}> {
+  const url =
+    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSymbol)}` +
+    `?interval=1d&period1=${period1}&period2=${period2}`;
+  const text = await fetchText(url, fetchImpl);
+  const json = JSON.parse(text) as {
+    chart?: {
+      result?: Array<{
+        timestamp?: number[];
+        indicators?: { quote?: Array<{ open?: (number | null)[]; high?: (number | null)[]; low?: (number | null)[]; close?: (number | null)[] }> };
+        meta?: { timezone?: string; exchangeTimezoneName?: string };
+      }>;
+    };
+  };
+  const result = json.chart?.result?.[0];
+  if (!result) throw new Error(`Yahoo: no daily bars for ${yahooSymbol}`);
+  return result;
+}
+
 /**
  * Yahoo Finance chart v8 — no API key.
  * Uses daily candles and picks the bar whose exchange date matches.
@@ -46,45 +75,37 @@ export async function fetchYahooDaily(
 
   const period1 = Math.floor(day.minus({ days: 3 }).toSeconds());
   const period2 = Math.floor(day.plus({ days: 2 }).toSeconds());
-  const url =
-    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(route.yahoo)}` +
-    `?interval=1d&period1=${period1}&period2=${period2}`;
+  const yahooSymbols = [route.yahoo, ...(route.yahooAlternates ?? [])];
+  const errors: string[] = [];
 
-  const text = await fetchText(url, fetchImpl);
-  const json = JSON.parse(text) as {
-    chart?: {
-      result?: Array<{
-        timestamp?: number[];
-        indicators?: { quote?: Array<{ open?: (number | null)[]; high?: (number | null)[]; low?: (number | null)[]; close?: (number | null)[] }> };
-        meta?: { timezone?: string; exchangeTimezoneName?: string };
-      }>;
-      error?: unknown;
-    };
-  };
-
-  const result = json.chart?.result?.[0];
-  const quote = result?.indicators?.quote?.[0];
-  const timestamps = result?.timestamp;
-  if (!result || !quote || !timestamps?.length) {
-    throw new Error(`Yahoo: no daily bars for ${route.yahoo}`);
-  }
-
-  const exchangeTz = result.meta?.exchangeTimezoneName || result.meta?.timezone || "UTC";
-
-  for (let i = 0; i < timestamps.length; i++) {
-    const barDay = DateTime.fromSeconds(timestamps[i], { zone: exchangeTz }).toISODate();
-    if (barDay !== date) continue;
-    const open = quote.open?.[i];
-    const high = quote.high?.[i];
-    const low = quote.low?.[i];
-    const close = quote.close?.[i];
-    if ([open, high, low, close].some((v) => v == null || !Number.isFinite(v))) {
-      throw new Error(`Yahoo: incomplete OHLC for ${route.yahoo} on ${date}`);
+  for (const yahooSymbol of yahooSymbols) {
+    try {
+      const result = await fetchYahooChartJson(yahooSymbol, period1, period2, fetchImpl);
+      const quote = result.indicators?.quote?.[0];
+      const timestamps = result.timestamp;
+      if (!quote || !timestamps?.length) {
+        throw new Error(`Yahoo: no daily bars for ${yahooSymbol}`);
+      }
+      const exchangeTz = result.meta?.exchangeTimezoneName || result.meta?.timezone || "UTC";
+      for (let i = 0; i < timestamps.length; i++) {
+        const barDay = DateTime.fromSeconds(timestamps[i], { zone: exchangeTz }).toISODate();
+        if (barDay !== date) continue;
+        const open = quote.open?.[i];
+        const high = quote.high?.[i];
+        const low = quote.low?.[i];
+        const close = quote.close?.[i];
+        if ([open, high, low, close].some((v) => v == null || !Number.isFinite(v))) {
+          throw new Error(`Yahoo: incomplete OHLC for ${yahooSymbol} on ${date}`);
+        }
+        return { date, open: open!, high: high!, low: low!, close: close! };
+      }
+      throw new Error(`Yahoo: no bar for ${yahooSymbol} on ${date}`);
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
     }
-    return { date, open: open!, high: high!, low: low!, close: close! };
   }
 
-  throw new Error(`Yahoo: no bar for ${route.yahoo} on ${date}`);
+  throw new Error(errors.join("; ") || `Yahoo: failed for ${route.canonical}`);
 }
 
 /**
@@ -177,29 +198,40 @@ export async function fetchYahooLastPrice(
   fetchImpl: typeof fetch,
 ): Promise<number> {
   const route = routeSymbol(symbol);
-  const url =
-    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(route.yahoo)}` +
-    `?interval=5m&range=1d`;
-  const text = await fetchText(url, fetchImpl);
-  const json = JSON.parse(text) as {
-    chart?: {
-      result?: Array<{
-        meta?: { regularMarketPrice?: number };
-        indicators?: { quote?: Array<{ close?: (number | null)[] }> };
-      }>;
-    };
-  };
-  const result = json.chart?.result?.[0];
-  const metaPrice = result?.meta?.regularMarketPrice;
-  if (typeof metaPrice === "number" && Number.isFinite(metaPrice)) return metaPrice;
+  const yahooSymbols = [route.yahoo, ...(route.yahooAlternates ?? [])];
+  const errors: string[] = [];
 
-  const closes = result?.indicators?.quote?.[0]?.close ?? [];
-  for (let i = closes.length - 1; i >= 0; i--) {
-    const c = closes[i];
-    if (typeof c === "number" && Number.isFinite(c)) return c;
+  for (const yahooSymbol of yahooSymbols) {
+    try {
+      const url =
+        `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSymbol)}` +
+        `?interval=5m&range=1d`;
+      const text = await fetchText(url, fetchImpl);
+      const json = JSON.parse(text) as {
+        chart?: {
+          result?: Array<{
+            meta?: { regularMarketPrice?: number };
+            indicators?: { quote?: Array<{ close?: (number | null)[] }> };
+          }>;
+        };
+      };
+      const result = json.chart?.result?.[0];
+      const metaPrice = result?.meta?.regularMarketPrice;
+      if (metaPrice != null && Number.isFinite(metaPrice)) return metaPrice;
+      const closes = result?.indicators?.quote?.[0]?.close ?? [];
+      for (let i = closes.length - 1; i >= 0; i--) {
+        const c = closes[i];
+        if (c != null && Number.isFinite(c)) return c;
+      }
+      throw new Error(`Yahoo: no last price for ${yahooSymbol}`);
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+    }
   }
-  throw new Error(`Yahoo: no last price for ${route.yahoo}`);
+
+  throw new Error(errors.join("; ") || `Yahoo: no last price for ${route.canonical}`);
 }
+
 
 /**
  * Stooq last-row CSV (no API key): Date,Time,Open,High,Low,Close,Volume

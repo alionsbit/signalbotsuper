@@ -143,8 +143,8 @@ async function resolveLastPrice(opts: {
 }
 
 /**
- * Poll open crypto signals and post new TP / BE alerts to the VIP channel.
- * Gold/forex are skipped (daily settle only) via `isCryptoSymbol`.
+ * Poll open crypto signals and post new TP / BE alerts to the report DM.
+ * Never posts to the VIP channel. Gold/forex skipped via `isCryptoSymbol`.
  */
 export async function runLiveAlertPoll(opts: {
   bot: Bot;
@@ -198,7 +198,7 @@ export async function runLiveAlertPoll(opts: {
         price: event.price,
       });
       if (!isNew) continue;
-      await bot.api.sendMessage(config.vipChatId, event.text);
+      await bot.api.sendMessage(config.reportChatId, event.text);
       posted += 1;
       events.push(event);
     }

@@ -2,16 +2,20 @@
 export type QuoteRouting = {
   canonical: string;
   yahoo: string;
+  /** Optional Yahoo alternates tried if primary fails (gold spot vs futures). */
+  yahooAlternates?: string[];
   stooq: string;
   twelveData: string;
-  /** Live TP/BE channel alerts apply only to crypto. Gold/forex stay on daily settle. */
+  /** Live TP/BE alerts apply only to crypto. Gold/forex stay on daily settle. */
   crypto: boolean;
 };
 
 const ROUTES: Record<string, QuoteRouting> = {
   XAUUSD: {
     canonical: "XAUUSD",
-    yahoo: "GC=F", // COMEX gold futures — free Yahoo chart
+    // COMEX gold futures first (liquid free Yahoo chart); spot FX as alternate.
+    yahoo: "GC=F",
+    yahooAlternates: ["XAUUSD=X"],
     stooq: "xauusd",
     twelveData: "XAU/USD",
     crypto: false,

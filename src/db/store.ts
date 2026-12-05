@@ -24,6 +24,7 @@ export type StoredSettlement = {
   signalId: number;
   settleDay: string;
   totalPips: number;
+  usdPnl: number;
   fullStop: number;
   anyTpHit: number;
   stillOpen: number;
@@ -108,6 +109,14 @@ export class Store {
       CREATE INDEX IF NOT EXISTS idx_signals_day ON signals(signal_day);
       CREATE INDEX IF NOT EXISTS idx_settlements_day ON settlements(settle_day);
     `);
+
+    // Additive column for deposit tracking (safe on existing VPS DBs).
+    const cols = this.db.prepare(`PRAGMA table_info(settlements)`).all() as Array<{
+      name: string;
+    }>;
+    if (!cols.some((c) => c.name === "usd_pnl")) {
+      this.db.exec(`ALTER TABLE settlements ADD COLUMN usd_pnl REAL NOT NULL DEFAULT 0`);
+    }
   }
 
   insertSignal(input: {
@@ -226,21 +235,23 @@ export class Store {
     signalId: number;
     settleDay: string;
     result: SettlementResult;
+    usdPnl: number;
     provider: string | null;
     createdAt: string;
   }): void {
     this.db
       .prepare(
         `INSERT INTO settlements (
-           signal_id, settle_day, total_pips, full_stop, any_tp_hit, still_open,
+           signal_id, settle_day, total_pips, usd_pnl, full_stop, any_tp_hit, still_open,
            summary, legs_json, provider, created_at
          ) VALUES (
-           @signalId, @settleDay, @totalPips, @fullStop, @anyTpHit, @stillOpen,
+           @signalId, @settleDay, @totalPips, @usdPnl, @fullStop, @anyTpHit, @stillOpen,
            @summary, @legsJson, @provider, @createdAt
          )
          ON CONFLICT(signal_id) DO UPDATE SET
            settle_day = excluded.settle_day,
            total_pips = excluded.total_pips,
+           usd_pnl = excluded.usd_pnl,
            full_stop = excluded.full_stop,
            any_tp_hit = excluded.any_tp_hit,
            still_open = excluded.still_open,
@@ -253,6 +264,7 @@ export class Store {
         signalId: input.signalId,
         settleDay: input.settleDay,
         totalPips: input.result.totalPips,
+        usdPnl: input.usdPnl,
         fullStop: input.result.fullStop ? 1 : 0,
         anyTpHit: input.result.anyTpHit ? 1 : 0,
         stillOpen: input.result.stillOpen ? 1 : 0,
@@ -263,19 +275,46 @@ export class Store {
       });
   }
 
-  listSettlementsForDay(settleDay: string): Array<StoredSettlement & { side: string; symbol: string; entry: number }> {
+  listSettlementsForDay(
+    settleDay: string,
+  ): Array<
+    StoredSettlement & { side: string; symbol: string; entry: number; stopLoss: number }
+  > {
     return this.db
       .prepare(
         `SELECT st.id, st.signal_id as signalId, st.settle_day as settleDay, st.total_pips as totalPips,
+                COALESCE(st.usd_pnl, 0) as usdPnl,
                 st.full_stop as fullStop, st.any_tp_hit as anyTpHit, st.still_open as stillOpen,
                 st.summary, st.legs_json as legsJson, st.provider, st.created_at as createdAt,
-                s.side, s.symbol, s.entry
+                s.side, s.symbol, s.entry, s.stop_loss as stopLoss
          FROM settlements st
          JOIN signals s ON s.id = st.signal_id
          WHERE st.settle_day = ?
          ORDER BY st.id ASC`,
       )
-      .all(settleDay) as Array<StoredSettlement & { side: string; symbol: string; entry: number }>;
+      .all(settleDay) as Array<
+      StoredSettlement & { side: string; symbol: string; entry: number; stopLoss: number }
+    >;
+  }
+
+  /** Sum stored USD PnL for settle_day in [fromDay, toDay] inclusive. */
+  sumUsdPnlBetween(fromDay: string, toDay: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(usd_pnl), 0) as total
+         FROM settlements
+         WHERE settle_day >= ? AND settle_day <= ?`,
+      )
+      .get(fromDay, toDay) as { total: number };
+    return Number(row.total) || 0;
+  }
+
+  /** All-time stored USD PnL from bot start. */
+  sumUsdPnlAllTime(): number {
+    const row = this.db
+      .prepare(`SELECT COALESCE(SUM(usd_pnl), 0) as total FROM settlements`)
+      .get() as { total: number };
+    return Number(row.total) || 0;
   }
 
   /**

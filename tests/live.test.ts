@@ -30,10 +30,14 @@ function tempStore(): Store {
 const baseConfig = (sqlitePath: string): AppConfig => ({
   telegramBotToken: "0:test",
   vipChatId: "-1001",
-  adminUserId: "8674834278",
+  reportChatId: "6722858130",
+  adminUserIds: ["6722858130", "8674834278"],
+  adminUserId: "6722858130",
   sqlitePath,
   reportTz: "Europe/Podgorica",
   reportCron: "0 22 * * *",
+  startingBalanceUsd: 1000,
+  riskPercentPerSignal: 1,
   liveAlertIntervalMs: 180_000,
   liveQuoteTtlMs: 120_000,
   liveAlertLookbackDays: 2,
@@ -74,6 +78,7 @@ describe("buildLiveStats", () => {
       signalId: settledRow.id,
       settleDay: day,
       result,
+      usdPnl: 0,
       provider: "test",
       createdAt: `${day}T22:00:00.000+01:00`,
     });
@@ -94,7 +99,8 @@ describe("buildLiveStats", () => {
     expect(report.lines).toHaveLength(2);
     expect(report.lines.find((l) => l.signalId === settledRow.id)?.settled).toBe(true);
     expect(report.lines.find((l) => l.signalId === openRow.id)?.settled).toBe(false);
-    expect(report.text).toContain("Live VIP stats");
+    expect(report.text).toContain("VIP dnevni izvještaj");
+    expect(report.text).toContain("баланс");
     expect(report.text).toMatch(/Open: 1/);
     expect(report.text).toMatch(/Settled: 1/);
   });
