@@ -50,21 +50,26 @@ export type DepositTotals = {
 };
 
 /**
- * Footer matching the VIP DM report style:
- *
- * 1000$ баланс
- * за день +25% к депо
- * за месяц +344%
- * за все время +1988% к депо (+244$)
+ * @deprecated Prefer formatAccountBlock from ./format.js (VIP SIGNALS layout).
+ * Kept for older call sites / tests.
  */
 export function formatDepositFooter(totals: DepositTotals): string {
-  const bal = `${Math.round(totals.startingBalanceUsd)}$ баланс`;
-  const day = `за день ${formatPctOfDeposit(totals.dayUsd, totals.startingBalanceUsd)} к депо`;
-  const month = `за месяц ${formatPctOfDeposit(totals.monthUsd, totals.startingBalanceUsd)}`;
-  const all =
-    `за все время ${formatPctOfDeposit(totals.allTimeUsd, totals.startingBalanceUsd)} к депо` +
-    ` (${formatSignedNumber(totals.allTimeUsd, 0)}$)`;
-  return `${bal}\n${day}\n${month}\n${all}`;
+  const balance = Math.round(totals.startingBalanceUsd + totals.allTimeUsd);
+  const pct = (usd: number) => {
+    if (!totals.startingBalanceUsd) return "+0.00%";
+    return `${formatSignedNumber((usd / totals.startingBalanceUsd) * 100, 2)}%`;
+  };
+  const money = (usd: number) => {
+    const n = Math.round(usd);
+    if (n === 0) return "$0";
+    return n < 0 ? `−$${Math.abs(n)}` : `+$${n}`;
+  };
+  return [
+    `Баланс:      $${balance.toLocaleString("en-US")}`,
+    `За день:     ${pct(totals.dayUsd)} (${money(totals.dayUsd)})`,
+    `За месяц:    ${pct(totals.monthUsd)}`,
+    `За всё время: ${pct(totals.allTimeUsd)} (${money(totals.allTimeUsd)})`,
+  ].join("\n");
 }
 
 export function monthBounds(day: string, tz: string): { monthStart: string; monthEnd: string } {

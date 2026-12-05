@@ -317,6 +317,143 @@ export class Store {
     return Number(row.total) || 0;
   }
 
+  /** Sum total_pips for settle_day in [fromDay, toDay] inclusive. */
+  sumPipsBetween(fromDay: string, toDay: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(total_pips), 0) as total
+         FROM settlements
+         WHERE settle_day >= ? AND settle_day <= ?`,
+      )
+      .get(fromDay, toDay) as { total: number };
+    return Number(row.total) || 0;
+  }
+
+  /** Per-day pip totals for inclusive range (days with no settlements omitted). */
+  sumPipsByDayBetween(
+    fromDay: string,
+    toDay: string,
+  ): Array<{ day: string; pips: number }> {
+    return this.db
+      .prepare(
+        `SELECT settle_day as day, COALESCE(SUM(total_pips), 0) as pips
+         FROM settlements
+         WHERE settle_day >= ? AND settle_day <= ?
+         GROUP BY settle_day
+         ORDER BY settle_day ASC`,
+      )
+      .all(fromDay, toDay) as Array<{ day: string; pips: number }>;
+  }
+
+  /**
+   * Closed settlements (still_open=0) newest first for streak / WR helpers.
+   * Joins signal entry/SL for R-multiple recomputation.
+   */
+  listClosedSettlementsDesc(limit = 500): Array<{
+    signalId: number;
+    settleDay: string;
+    totalPips: number;
+    usdPnl: number;
+    entry: number;
+    stopLoss: number;
+    symbol: string;
+    takeProfitsJson: string;
+  }> {
+    return this.db
+      .prepare(
+        `SELECT st.signal_id as signalId, st.settle_day as settleDay,
+                st.total_pips as totalPips, COALESCE(st.usd_pnl, 0) as usdPnl,
+                s.entry, s.stop_loss as stopLoss, s.symbol,
+                s.take_profits_json as takeProfitsJson
+         FROM settlements st
+         JOIN signals s ON s.id = st.signal_id
+         WHERE st.still_open = 0
+         ORDER BY st.settle_day DESC, st.id DESC
+         LIMIT ?`,
+      )
+      .all(limit) as Array<{
+      signalId: number;
+      settleDay: string;
+      totalPips: number;
+      usdPnl: number;
+      entry: number;
+      stopLoss: number;
+      symbol: string;
+      takeProfitsJson: string;
+    }>;
+  }
+
+  countSignals(): number {
+    const row = this.db.prepare(`SELECT COUNT(*) as n FROM signals`).get() as {
+      n: number;
+    };
+    return Number(row.n) || 0;
+  }
+
+  /** Signals for planned R:R (entry / SL / TP1). */
+  listSignalsForRiskReward(limit = 500): Array<{
+    entry: number;
+    stopLoss: number;
+    symbol: string;
+    takeProfitsJson: string;
+  }> {
+    return this.db
+      .prepare(
+        `SELECT entry, stop_loss as stopLoss, symbol, take_profits_json as takeProfitsJson
+         FROM signals
+         ORDER BY id DESC
+         LIMIT ?`,
+      )
+      .all(limit) as Array<{
+      entry: number;
+      stopLoss: number;
+      symbol: string;
+      takeProfitsJson: string;
+    }>;
+  }
+
+  /**
+   * Settlements in range with signal fields — used to backfill USD when usd_pnl is 0
+   * but closed pips exist.
+   */
+  listSettlementsBetween(
+    fromDay: string,
+    toDay: string,
+  ): Array<{
+    signalId: number;
+    settleDay: string;
+    totalPips: number;
+    usdPnl: number;
+    stillOpen: number;
+    entry: number;
+    stopLoss: number;
+    symbol: string;
+    legsJson: string;
+  }> {
+    return this.db
+      .prepare(
+        `SELECT st.signal_id as signalId, st.settle_day as settleDay,
+                st.total_pips as totalPips, COALESCE(st.usd_pnl, 0) as usdPnl,
+                st.still_open as stillOpen, st.legs_json as legsJson,
+                s.entry, s.stop_loss as stopLoss, s.symbol
+         FROM settlements st
+         JOIN signals s ON s.id = st.signal_id
+         WHERE st.settle_day >= ? AND st.settle_day <= ?
+         ORDER BY st.settle_day ASC, st.id ASC`,
+      )
+      .all(fromDay, toDay) as Array<{
+      signalId: number;
+      settleDay: string;
+      totalPips: number;
+      usdPnl: number;
+      stillOpen: number;
+      entry: number;
+      stopLoss: number;
+      symbol: string;
+      legsJson: string;
+    }>;
+  }
+
   /**
    * Unsettled signals with signal_day >= minDay (inclusive), oldest first.
    * Used by the crypto live-alert poller.

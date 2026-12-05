@@ -2,7 +2,7 @@ import { DateTime } from "luxon";
 import type { AppConfig } from "../config.js";
 import { Store, storedToParsed } from "../db/store.js";
 import { fetchDailyOhlc } from "../prices/provider.js";
-import { settleSignal } from "../settle/settle.js";
+import { settleSignal, type LegOutcome } from "../settle/settle.js";
 import { usdFromPips } from "./pnl.js";
 import {
   buildDepositTotals,
@@ -10,6 +10,7 @@ import {
   type DayReport,
   type DayReportLine,
 } from "./daily.js";
+import { effectiveUsdPnl } from "./stats.js";
 
 export type LiveStatsLine = DayReportLine & {
   /** True when pips come from a saved settlement row. */
@@ -25,9 +26,19 @@ export type LiveStatsReport = DayReport & {
   lines: LiveStatsLine[];
 };
 
+function parseLegsJson(raw: string | undefined | null): LegOutcome[] | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as LegOutcome[];
+    return Array.isArray(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Build a live snapshot for `day` without writing settlements.
- * Same rich report style as the 22:00 DM (deposit % footer) so /stats can preview.
+ * Same VIP SIGNALS layout as the 22:00 DM so /stats can preview.
  */
 export async function buildLiveStats(opts: {
   store: Store;
@@ -37,6 +48,8 @@ export async function buildLiveStats(opts: {
   const tz = opts.config.reportTz;
   const day = opts.day ?? DateTime.now().setZone(tz).toISODate()!;
   const nowIso = DateTime.now().setZone(tz).toISO()!;
+  const startingBalanceUsd = opts.config.startingBalanceUsd;
+  const riskPercentPerSignal = opts.config.riskPercentPerSignal;
   const signals = opts.store.listSignalsForDay(day);
   const existingBySignalId = new Map(
     opts.store.listSettlementsForDay(day).map((s) => [s.signalId, s] as const),
@@ -84,14 +97,26 @@ export async function buildLiveStats(opts: {
     const existing = existingBySignalId.get(row.id);
     if (existing) {
       settledCount += 1;
+      const legs = parseLegsJson(existing.legsJson);
+      const usdPnl = effectiveUsdPnl({
+        totalPips: existing.totalPips,
+        usdPnl: existing.usdPnl,
+        stillOpen: existing.stillOpen,
+        entry: existing.entry,
+        stopLoss: existing.stopLoss,
+        symbol: existing.symbol,
+        startingBalanceUsd,
+        riskPercentPerSignal,
+      });
       lines.push({
         signalId: row.id,
         side: row.side,
         symbol: row.symbol,
         totalPips: existing.totalPips,
-        usdPnl: existing.usdPnl,
+        usdPnl,
         summary: existing.summary,
         stillOpen: Boolean(existing.stillOpen),
+        legs,
         settled: true,
         provisional: false,
       });
@@ -127,8 +152,8 @@ export async function buildLiveStats(opts: {
           entry: parsed.entry,
           stopLoss: parsed.stopLoss,
           symbol: parsed.symbol,
-          startingBalanceUsd: opts.config.startingBalanceUsd,
-          riskPercentPerSignal: opts.config.riskPercentPerSignal,
+          startingBalanceUsd,
+          riskPercentPerSignal,
         });
 
     if (result.stillOpen) {
@@ -142,6 +167,7 @@ export async function buildLiveStats(opts: {
         usdPnl,
         summary: `${result.summary} [open]${warnSuffix}`,
         stillOpen: true,
+        legs: result.legs,
         settled: false,
         provisional: true,
       });
@@ -156,6 +182,7 @@ export async function buildLiveStats(opts: {
         usdPnl,
         summary: `${result.summary} [provisional]${warnSuffix}`,
         stillOpen: false,
+        legs: result.legs,
         settled: false,
         provisional: true,
       });
@@ -167,21 +194,24 @@ export async function buildLiveStats(opts: {
     store: opts.store,
     day,
     tz,
-    startingBalanceUsd: opts.config.startingBalanceUsd,
+    startingBalanceUsd,
+    riskPercentPerSignal,
     dayUsdOverride: dayUsd,
   });
 
-  const counts =
-    `Open: ${openCount} · Settled: ${settledCount}` +
-    (provisionalCount > 0 ? ` · Provisional: ${provisionalCount}` : "");
+  const note =
+    provisionalCount > 0
+      ? `(live preview · provisional ×${provisionalCount} не записан в DB)`
+      : undefined;
 
   const base = formatDayReport({
     day,
+    tz,
     lines,
     totals,
-    // Same style as daily report so /stats can preview the DM format.
-    header: `📊 VIP dnevni izvještaj — ${day} (Europe/Podgorica)`,
-    extraFooter: `${counts}\n(Ne čeka 22:00; provisional nije upisan u DB.)`,
+    store: opts.store,
+    note,
+    dayPipsOverride: lines.reduce((s, l) => s + l.totalPips, 0),
   });
 
   return {

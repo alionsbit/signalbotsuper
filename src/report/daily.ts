@@ -3,14 +3,16 @@ import type { Bot } from "grammy";
 import type { AppConfig } from "../config.js";
 import { Store, storedToParsed } from "../db/store.js";
 import { fetchDailyOhlc } from "../prices/provider.js";
-import { settleSignal } from "../settle/settle.js";
+import { settleSignal, type LegOutcome } from "../settle/settle.js";
+import { formatVipDailyReport } from "./format.js";
+import { monthBounds, usdFromPips, type DepositTotals } from "./pnl.js";
 import {
-  formatDepositFooter,
-  formatSignedNumber,
-  monthBounds,
-  usdFromPips,
-  type DepositTotals,
-} from "./pnl.js";
+  buildWeekDays,
+  computeFooterStats,
+  effectiveUsdPnl,
+  sumEffectiveUsdAllTime,
+  sumEffectiveUsdBetween,
+} from "./stats.js";
 
 export type DayReportLine = {
   signalId: number;
@@ -20,6 +22,7 @@ export type DayReportLine = {
   usdPnl: number;
   summary: string;
   stillOpen: boolean;
+  legs?: LegOutcome[];
 };
 
 export type DayReport = {
@@ -30,59 +33,116 @@ export type DayReport = {
   text: string;
 };
 
-function formatSigned(pips: number): string {
-  return formatSignedNumber(pips, 1);
-}
-
 export function formatDayReport(opts: {
   day: string;
+  tz: string;
   lines: DayReportLine[];
   totals: DepositTotals;
-  /** Optional header override (e.g. live preview). */
-  header?: string;
-  /** Extra footer lines after deposit block. */
-  extraFooter?: string;
+  store: Store;
+  /** Extra note under signals (live provisional). */
+  note?: string;
+  /** Override week focus-day pips (live). */
+  dayPipsOverride?: number;
 }): DayReport {
-  const { day, lines, totals } = opts;
+  const { day, lines, totals, store, tz } = opts;
   const totalPips = lines.reduce((s, l) => s + l.totalPips, 0);
-  const header =
-    opts.header ?? `📊 VIP dnevni izvještaj — ${day} (Europe/Podgorica)`;
-  const body =
-    lines.length === 0
-      ? "Nema signala za danas."
-      : lines
-          .map((l, i) => {
-            const mark = l.stillOpen ? "⏳" : l.totalPips >= 0 ? "✅" : "❌";
-            return `${i + 1}. ${mark} ${l.side} ${l.symbol}: ${formatSigned(l.totalPips)} pips\n   ${l.summary}`;
-          })
-          .join("\n\n");
-  const ukupno = `\n\nUkupno: ${formatSigned(totalPips)} pips (${lines.length} signala)`;
-  const deposit = `\n${formatDepositFooter(totals)}`;
-  const extra = opts.extraFooter ? `\n${opts.extraFooter}` : "";
-  return {
+  const focusOverride =
+    opts.dayPipsOverride != null
+      ? opts.dayPipsOverride
+      : lines.length > 0
+        ? totalPips
+        : undefined;
+  const week = buildWeekDays({
+    store,
     day,
-    lines,
-    totalPips,
+    tz,
+    dayPipsOverride: focusOverride,
+  });
+  const weekFixed = week;
+  const footer = computeFooterStats({ store, day, tz });
+  const text = formatVipDailyReport({
+    day,
+    tz,
+    lines: lines.map((l) => ({
+      side: l.side,
+      symbol: l.symbol,
+      totalPips: l.totalPips,
+      stillOpen: l.stillOpen,
+      legs: l.legs,
+      detail: l.legs?.length ? undefined : stripLegacySummary(l.summary),
+    })),
     totals,
-    text: `${header}\n\n${body}${ukupno}${deposit}${extra}`,
-  };
+    week: weekFixed,
+    footer,
+    note: opts.note,
+  });
+  return { day, lines, totalPips, totals, text };
 }
 
-function buildDepositTotals(opts: {
+/** Pull "TP1 @… · BE …" style detail from legacy settlement summary when legs missing. */
+function stripLegacySummary(summary: string): string | undefined {
+  // "LONG BTCUSD: TP1@43943 33% (849.0p), BE 33% → +849.0 pips"
+  const afterColon = summary.split(":").slice(1).join(":").trim();
+  if (!afterColon) return summary;
+  const beforeArrow = afterColon.split("→")[0]?.trim();
+  if (!beforeArrow) return afterColon;
+  // Normalize "TP1@43943 33%" → "TP1 @43943 (33%)" lightly if already close.
+  return beforeArrow
+    .split(",")
+    .map((part) => part.trim())
+    .map((part) => {
+      const tp = part.match(/^TP(\d+)@([0-9.]+)\s+(\d+)%/i);
+      if (tp) return `TP${tp[1]} @${tp[2]} (${tp[3]}%)`;
+      const be = part.match(/^BE\s+(\d+)%/i);
+      if (be) return `BE (${be[1]}%)`;
+      const sl = part.match(/^SL@([0-9.]+)\s+(\d+)%/i);
+      if (sl) return `SL @${sl[1]} (${sl[2]}%)`;
+      return part;
+    })
+    .join(" · ");
+}
+
+function parseLegsJson(raw: string | undefined | null): LegOutcome[] | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as LegOutcome[];
+    return Array.isArray(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function buildDepositTotals(opts: {
   store: Store;
   day: string;
   tz: string;
   startingBalanceUsd: number;
+  riskPercentPerSignal: number;
   /** Day USD including provisional lines not yet in DB. */
   dayUsdOverride?: number;
 }): DepositTotals {
   const { monthStart, monthEnd } = monthBounds(opts.day, opts.tz);
-  const dayUsd =
-    opts.dayUsdOverride ?? opts.store.sumUsdPnlBetween(opts.day, opts.day);
-  let monthUsd = opts.store.sumUsdPnlBetween(monthStart, monthEnd);
-  let allTimeUsd = opts.store.sumUsdPnlAllTime();
+  const settledDayUsd = sumEffectiveUsdBetween({
+    store: opts.store,
+    fromDay: opts.day,
+    toDay: opts.day,
+    startingBalanceUsd: opts.startingBalanceUsd,
+    riskPercentPerSignal: opts.riskPercentPerSignal,
+  });
+  let monthUsd = sumEffectiveUsdBetween({
+    store: opts.store,
+    fromDay: monthStart,
+    toDay: monthEnd,
+    startingBalanceUsd: opts.startingBalanceUsd,
+    riskPercentPerSignal: opts.riskPercentPerSignal,
+  });
+  let allTimeUsd = sumEffectiveUsdAllTime({
+    store: opts.store,
+    startingBalanceUsd: opts.startingBalanceUsd,
+    riskPercentPerSignal: opts.riskPercentPerSignal,
+  });
+  const dayUsd = opts.dayUsdOverride ?? settledDayUsd;
   if (opts.dayUsdOverride != null) {
-    const settledDayUsd = opts.store.sumUsdPnlBetween(opts.day, opts.day);
     const delta = opts.dayUsdOverride - settledDayUsd;
     monthUsd += delta;
     allTimeUsd += delta;
@@ -94,8 +154,6 @@ function buildDepositTotals(opts: {
     startingBalanceUsd: opts.startingBalanceUsd,
   };
 }
-
-export { buildDepositTotals };
 
 /**
  * Settle all unsettled signals for `day`, caching 1 OHLC fetch per unique symbol.
@@ -153,14 +211,53 @@ export async function settleDay(opts: {
   for (const row of signals) {
     const existing = existingBySignalId.get(row.id);
     if (existing) {
+      const legs = parseLegsJson(existing.legsJson);
+      const usdPnl = effectiveUsdPnl({
+        totalPips: existing.totalPips,
+        usdPnl: existing.usdPnl,
+        stillOpen: existing.stillOpen,
+        entry: existing.entry,
+        stopLoss: existing.stopLoss,
+        symbol: existing.symbol,
+        startingBalanceUsd,
+        riskPercentPerSignal,
+      });
+      // Persist backfill when closed pips existed with $0 stored.
+      if (
+        !existing.stillOpen &&
+        existing.usdPnl === 0 &&
+        usdPnl !== 0 &&
+        legs
+      ) {
+        store.saveSettlement({
+          signalId: row.id,
+          settleDay: day,
+          result: {
+            side: row.side as "LONG" | "SHORT",
+            symbol: row.symbol,
+            entry: existing.entry,
+            pipSize: 0,
+            legs,
+            totalPips: existing.totalPips,
+            anyTpHit: Boolean(existing.anyTpHit),
+            fullStop: Boolean(existing.fullStop),
+            stillOpen: Boolean(existing.stillOpen),
+            summary: existing.summary,
+          },
+          usdPnl,
+          provider: existing.provider,
+          createdAt: nowIso,
+        });
+      }
       lines.push({
         signalId: row.id,
         side: row.side,
         symbol: row.symbol,
         totalPips: existing.totalPips,
-        usdPnl: existing.usdPnl,
+        usdPnl,
         summary: existing.summary,
         stillOpen: Boolean(existing.stillOpen),
+        legs,
       });
       continue;
     }
@@ -209,6 +306,7 @@ export async function settleDay(opts: {
       usdPnl,
       summary: result.summary,
       stillOpen: result.stillOpen,
+      legs: result.legs,
     });
   }
 
@@ -217,8 +315,9 @@ export async function settleDay(opts: {
     day,
     tz,
     startingBalanceUsd,
+    riskPercentPerSignal,
   });
-  return formatDayReport({ day, lines, totals });
+  return formatDayReport({ day, tz, lines, totals, store });
 }
 
 export async function runAndPostDailyReport(opts: {
