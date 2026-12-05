@@ -57,6 +57,7 @@ cp .env.example .env
 |---|---|---|
 | `TELEGRAM_BOT_TOKEN` | yes | From BotFather |
 | `VIP_CHAT_ID` | yes | VIP group chat id |
+| `ADMIN_USER_ID` | no* | Telegram user id allowed to run admin commands (`/stats`, `/help`, …). Others are ignored silently. *Needed for live admin stats. |
 | `TWELVEDATA_API_KEY` | no | Used only if Yahoo and Stooq both fail |
 | `SQLITE_PATH` | no | Default `./data/vip-stats.db` |
 | `REPORT_TZ` | no | Default `Europe/Podgorica` |
@@ -80,7 +81,16 @@ npm run settle:once -- 2026-12-05
 DRY_RUN=1 npm run settle:once -- 2026-12-05   # print only, no Telegram post
 ```
 
-Commands in the VIP chat: `/ping`, `/settle_today`.
+### Admin commands (DM or any chat)
+
+Only the Telegram user id in `ADMIN_USER_ID` can run these; everyone else is ignored silently.
+
+| Command | Effect |
+|---|---|
+| `/stats` / `/statistika` | Live day snapshot: open vs settled signals, pips, +/− — **no wait for 22:00**; provisional OHLC preview is **not** written to the DB |
+| `/settle_today` | Settle today and post the VIP report now |
+| `/help` | List admin commands |
+| `/ping` | Liveness check |
 
 ## Settlement schedule
 
@@ -112,15 +122,17 @@ So free quota comfortably covers a typical day with large margin.
 
 ```
 src/
-  index.ts           # bot entry
+  index.ts           # bot entry + admin commands
+  admin.ts           # ADMIN_USER_ID gating
   parse/signal.ts    # signal parser + TP weights
   settle/settle.ts   # OHLC settlement + weighted pips
   prices/            # Yahoo / Stooq / Twelve Data + symbol map
   db/store.ts        # SQLite
   report/daily.ts    # settle + format + post
+  report/live.ts     # live /stats snapshot (no settle write)
   schedule.ts        # 22:00 cron
   cli/settle-once.ts # manual settle
-tests/               # fixture tests (parse + settle + provider fallback)
+tests/               # fixture tests (parse + settle + provider + admin + live)
 ```
 
 ## License
